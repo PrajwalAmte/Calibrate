@@ -3,6 +3,44 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
+## [0.2.2]
+
+Security and maintenance release: no new features, and the JSON schemas are
+unchanged. The 0.2.1 binaries contain the dependency versions listed below.
+
+### Security
+- `url` 2.5.9: RUSTSEC-2026-0592, a stack overflow in `Url::origin()` on
+  crafted nested `blob:` URLs.
+- `tokio` 1.54.1: RUSTSEC-2026-0386, `AsyncFd` I/O-safety unsoundness.
+- `hyper` 1.12 and later no longer depend on the unmaintained `pin-utils`
+  (RUSTSEC-2026-0441).
+- `chrono` (RUSTSEC-2026-0543, unmaintained, no fix) was replaced by `jiff`.
+
+### Changed
+- `chrono` was replaced by `jiff` for report timestamps. JSON stays RFC 3339
+  (`...Z`), and baselines saved by `bench --save` in older versions still load.
+- Removed the direct `parking_lot` and `crossterm` dependencies (the standard
+  library mutex is used; the terminal comes through `ratatui::crossterm`, so its
+  version always matches ratatui's). `parking_lot` 0.13 needs Rust 1.95, above
+  our 1.88 minimum.
+- `libloading` 0.8 → 0.9 and all other compatible dependency updates. Cargo now
+  prefers versions that fit the supported Rust version.
+- The `calibrate-hook` package declares its license as an SPDX expression and
+  ships the license file (the old table form stops working in 2027).
+
+### CI and release
+- Security advisories are checked daily and on dependency changes
+  (`advisories.yml`) instead of blocking every pull request.
+- GitHub Actions updated to current majors (Node 24 runtime): checkout 7,
+  upload-/download-artifact 7/8, attest-build-provenance 4 (storage records
+  disabled: they need an extra permission), action-gh-release 3,
+  build-push 7, login 4, setup-buildx 4, setup-qemu 4, metadata-action 6,
+  setup-python 7, rust-cache 2.9, cargo-deny-action 2.1.4. Dependabot now
+  groups Actions into one PR.
+- macOS jobs moved from the deprecated `macos-14` runner to `macos-15`; the
+  Python 3.9 hook job is pinned to Ubuntu 24.04 (3.9 is unavailable on 26.04),
+  and no matrix cancels its siblings when one job fails.
+
 ## [0.2.1]
 
 Found by running calibrate on a real fine-tuning job (`evidence/calibrate/`).
@@ -36,27 +74,6 @@ Found by running calibrate on a real fine-tuning job (`evidence/calibrate/`).
 - Samples/s in the live view, the padding-proof throughput figure.
 - Docs: count non-padding tokens for meaningful MFU; plan for a local machine
   with a `--prices-file`.
-
-### Changed
-- `chrono` (flagged unmaintained by RustSec, with no fix) was replaced by `jiff`
-  for report timestamps. JSON stays RFC 3339 (`...Z`), and baselines saved by
-  `bench --save` in older versions still load.
-- Removed the direct `parking_lot` and `crossterm` dependencies (the standard
-  library mutex is used; the terminal comes through `ratatui::crossterm`, so its
-  version always matches ratatui's). `parking_lot` 0.13 needs Rust 1.95, above
-  our 1.88 minimum.
-- Dependencies updated for RustSec advisories (`tokio`, `hyper`, `rustls`,
-  `h2`, `anyhow`, `rand`, ...), `libloading` 0.8 → 0.9, and all other compatible
-  updates. Cargo now prefers versions that fit the supported Rust version.
-- GitHub Actions updated to current majors (Node 24 runtime): checkout 7,
-  upload-/download-artifact 7/8, attest-build-provenance 4 (storage records
-  disabled: they need an extra permission), action-gh-release 3,
-  build-push 7, login 4, setup-buildx 4, setup-qemu 4, metadata-action 6,
-  setup-python 7, rust-cache 2.9, cargo-deny-action 2.1.4. Dependabot now
-  groups Actions into one PR.
-- `url` 2.5.9 (RUSTSEC-2026-0592) and the other compatible dependency updates.
-- Security advisories are checked daily and on dependency changes
-  (`advisories.yml`) instead of blocking every pull request.
 
 ### Schema notes
 - `gpus[].throttle` may now be `null` (it was always an object). This brings it

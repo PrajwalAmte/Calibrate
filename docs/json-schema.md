@@ -24,7 +24,7 @@ One `{"event":"snapshot", ...}` per sample tick, then one
 {
   "event": "snapshot",
   "schema_version": 1,
-  "calibrate_version": "0.2.1",
+  "calibrate_version": "0.2.2",
   "timestamp_ms": 1760000038000,
   "elapsed_secs": 38.0,
   "target": { "mode": "process", "pid": 4242, "process_count": 9,
@@ -81,7 +81,7 @@ samples_per_sec, ranks`. Timing fields exclude the first 10 (warm-up) steps.
 First line is a header, then one tick per line:
 
 ```jsonc
-{"calibrate_trace":1,"calibrate_version":"0.2.1","backend":"nvml",
+{"calibrate_trace":1,"calibrate_version":"0.2.2","backend":"nvml",
  "metrics_source":"nvml-gpm","scope":"process","interval_secs":2.0}
 {"timestamp_ms":...,"scope":"process","gpus":[{GpuSample}],"cpu_pct":412.0,
  "process_count":9,"steps":[{StepEvent}],"hook_peers":[...]}

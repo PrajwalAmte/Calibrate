@@ -10,12 +10,11 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # `paste` is an archived proc-macro pulled in by ratatui 0.29 and metal 0.29.
-    # It runs only at compile time (no runtime code, no network or untrusted
-    # input) and has no known vulnerability. Revisit when ratatui/metal drop it.
-    { id = "RUSTSEC-2024-0436", reason = "build-time-only proc-macro; transitive via ratatui and metal" },
-]
+# `unmaintained` defaults to "workspace": only crates calibrate depends on
+# directly are reported, not transitive ones. `paste` (archived proc-macro via
+# ratatui 0.29 and metal 0.29, compile-time only, no known vulnerability) is
+# therefore not flagged. If this is ever set to "all", re-add
+# `ignore = [{ id = "RUSTSEC-2024-0436", reason = "..." }]`.
 
 [licenses]
 version = 2
