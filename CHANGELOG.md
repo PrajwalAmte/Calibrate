@@ -5,6 +5,25 @@ versioned separately (see `docs/json-schema.md`).
 
 ## [Unreleased]
 
+### Added
+- `calibrate run -- <command>`: measured step times and MFU with no training
+  code changes (plain PyTorch, Hugging Face Trainer, Lightning, `torchrun`,
+  `torch.compile`). Passes through the job's output, signals and exit code, and
+  prints a summary when it ends.
+- `calibrate report`: a self-contained HTML report of a recorded session
+  (also `calibrate run --report FILE`).
+- `calibrate compare`: two sessions side by side, as text, Markdown or JSON,
+  with `--fail-on-regression PCT` (exit status 3).
+- A GitHub Action that fails a build when training throughput regresses
+  (`docs/ci.md`).
+
+### Fixed
+- Attaching to a job that had been running for a while could disconnect the
+  watcher (macOS sockets hold only 8 KiB) and then re-count the same steps.
+- Hook events are read continuously, so fast steps cannot overflow the socket
+  and a job's last steps are no longer lost when it exits.
+- The end-of-session summary shows the measured time split.
+
 ### Security
 - `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). Released
   binaries were not affected: both need the `raw_value` feature, which

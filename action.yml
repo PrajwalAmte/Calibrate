@@ -1,0 +1,50 @@
+name: calibrate performance check
+description: Run a short training job under calibrate and fail the build if throughput regresses.
+branding:
+  icon: activity
+  color: blue
+
+inputs:
+  command:
+    description: Training command to measure, for example "python train.py --max-steps 200".
+    required: true
+  baseline:
+    description: Recording to compare against. Without it (or if the file is missing) the run is only recorded.
+    default: ""
+  max-regression:
+    description: Fail if throughput falls by more than this percentage.
+    default: "10"
+  cost-per-hour:
+    description: Hourly GPU cost in USD, to report cost per million tokens.
+    default: ""
+  version:
+    description: calibrate release to use. Defaults to the version of this action's tag.
+    default: ""
+  binary:
+    description: Use this calibrate executable instead of downloading a release.
+    default: ""
+  artifact-name:
+    description: Name of the uploaded artifact (report and recording). Make it unique within a workflow.
+    default: calibrate
+
+runs:
+  using: composite
+  steps:
+    - name: Measure and compare
+      shell: bash
+      env:
+        CALIBRATE_COMMAND: ${{ inputs.command }}
+        CALIBRATE_BASELINE: ${{ inputs.baseline }}
+        CALIBRATE_MAX_REGRESSION: ${{ inputs.max-regression }}
+        CALIBRATE_COST: ${{ inputs.cost-per-hour }}
+        CALIBRATE_VERSION: ${{ inputs.version }}
+        CALIBRATE_BIN: ${{ inputs.binary }}
+        CALIBRATE_OUT: ${{ runner.temp }}/calibrate-${{ inputs.artifact-name }}
+      run: '"$GITHUB_ACTION_PATH/scripts/action.sh"'
+    - name: Upload report and recording
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/calibrate-${{ inputs.artifact-name }}
+        if-no-files-found: ignore

@@ -9,8 +9,8 @@ use tracing::{info, warn};
 
 use crate::cli::{MetricsSource, OutputFormat, WatchArgs};
 use crate::collectors::replay::TraceWriter;
-use crate::collectors::runner::{self, RunnerConfig, Target};
-use crate::collectors::{hook, replay};
+use crate::collectors::runner::{self, RunnerConfig, RunnerInfo, Target};
+use crate::collectors::{hook, replay, Tick};
 use crate::export::{otlp, prometheus};
 use crate::gpu_specs::SpecDb;
 use crate::output::json::JsonRenderer;
@@ -77,7 +77,7 @@ pub async fn run(args: WatchArgs) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let mut warnings: Vec<String> = Vec::new();
 
-    // 1. Start collection (live process, devices, or replay).
+    // Start collection (live process, devices, or replay).
     let (ticks, info, mode, pid) = if let Some(path) = &args.replay {
         let (rx, info) = replay::spawn(path, args.replay_speed.unwrap_or(0.0), stop.clone())?;
         (rx, info, "replay", None)
@@ -88,6 +88,7 @@ pub async fn run(args: WatchArgs) -> Result<()> {
                 interval: s.interval,
                 metrics_source: s.metrics_source,
                 hook_dir: s.hook_dir.clone(),
+                visible_gpu_fallback: false,
             },
             stop.clone(),
         )?;
@@ -121,20 +122,79 @@ pub async fn run(args: WatchArgs) -> Result<()> {
                 interval: s.interval,
                 metrics_source: s.metrics_source,
                 hook_dir: s.hook_dir.clone(),
+                visible_gpu_fallback: false,
             },
             stop.clone(),
         )?;
         (rx, info, "process", Some(pid))
     };
+
+    // Signals: SIGINT (non-TUI modes) and SIGTERM (Kubernetes, systemd).
+    spawn_signal_handler(stop.clone());
+
+    if args.output == OutputFormat::Terminal {
+        use std::io::IsTerminal;
+        if !std::io::stdout().is_terminal() {
+            bail!("--output terminal needs an interactive terminal; use --output json or none");
+        }
+    }
+    let output = args.output;
+    // Created only once setup messages are out: the TUI takes over the screen.
+    let renderer = move || -> Result<Box<dyn OutputRenderer>> {
+        Ok(match output {
+            OutputFormat::Terminal => {
+                Box::new(TerminalRenderer::new().context("Failed to initialize terminal renderer")?)
+            }
+            OutputFormat::Json => Box::new(JsonRenderer),
+            OutputFormat::None => Box::new(NullRenderer),
+        })
+    };
+
+    let source = Source {
+        ticks,
+        info,
+        mode,
+        pid,
+        warnings,
+    };
+    monitor(&args, s, source, stop, renderer).await?;
+    Ok(())
+}
+
+/// A running collector and what it is collecting.
+pub struct Source {
+    pub ticks: flume::Receiver<Tick>,
+    pub info: RunnerInfo,
+    /// "process", "device" or "replay".
+    pub mode: &'static str,
+    pub pid: Option<u32>,
+    pub warnings: Vec<String>,
+}
+
+/// Analyse, record, export and render until the source ends or `stop` is set.
+pub async fn monitor(
+    args: &WatchArgs,
+    s: WatchSettings,
+    source: Source,
+    stop: Arc<AtomicBool>,
+    renderer: impl FnOnce() -> Result<Box<dyn OutputRenderer>>,
+) -> Result<Option<SessionSnapshot>> {
+    let Source {
+        ticks,
+        info,
+        mode,
+        pid,
+        mut warnings,
+    } = source;
     warnings.extend(info.warnings.iter().cloned());
     info!(mode, backend = %info.backend, source = %info.metrics_source, "collection started");
 
-    // 2. GPU spec DB (may touch the network, bounded by a short timeout).
+    // GPU spec DB (may touch the network, bounded by a short timeout).
     let specs = tokio::task::spawn_blocking(SpecDb::load)
         .await
         .context("GPU spec loading panicked")?;
 
-    // 3. Optional recorders.
+    // Optional recorders.
     let mut raw_writer = match &args.record_raw {
         Some(p) => Some(TraceWriter::create(p, &info, s.interval)?),
         None => None,
@@ -146,7 +206,7 @@ pub async fn run(args: WatchArgs) -> Result<()> {
         None => None,
     };
 
-    // 4. Session + exporters.
+    // Session + exporters.
     let (snap_tx, snap_rx) = new_snapshot_channel();
     let session = MonitoringSession::new(
         SessionConfig {
@@ -201,22 +261,8 @@ pub async fn run(args: WatchArgs) -> Result<()> {
         stream_tx,
     ));
 
-    // 5. Signals: SIGINT (non-TUI modes) and SIGTERM (Kubernetes, systemd).
-    spawn_signal_handler(stop.clone());
-
-    let mut renderer: Box<dyn OutputRenderer> = match args.output {
-        OutputFormat::Terminal => {
-            use std::io::IsTerminal;
-            if !std::io::stdout().is_terminal() {
-                bail!("--output terminal needs an interactive terminal; use --output json or none");
-            }
-            Box::new(TerminalRenderer::new().context("Failed to initialize terminal renderer")?)
-        }
-        OutputFormat::Json => Box::new(JsonRenderer),
-        OutputFormat::None => Box::new(NullRenderer),
-    };
-
-    // 6. Render loop.
+    // Render loop.
+    let mut renderer = renderer()?;
     let started = Instant::now();
     let deadline = args.duration.map(Duration::from_secs_f64);
     let mut last: Option<SessionSnapshot> = None;
@@ -270,7 +316,7 @@ pub async fn run(args: WatchArgs) -> Result<()> {
     if let Some(t) = otlp_task {
         let _ = tokio::time::timeout(Duration::from_secs(5), t).await;
     }
-    Ok(())
+    Ok(final_snapshot)
 }
 
 fn spawn_signal_handler(stop: Arc<AtomicBool>) {

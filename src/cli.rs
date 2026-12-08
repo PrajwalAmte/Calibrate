@@ -51,6 +51,17 @@ pub enum Commands {
     Diagnose(DiagnoseArgs),
     /// Attach to a training process (or a set of GPUs) and analyze efficiency live.
     Watch(WatchArgs),
+    /// Start a training command and measure it, with no code changes.
+    ///
+    /// PyTorch scripts are instrumented automatically for measured step times
+    /// and MFU; any other command is monitored through GPU counters. The job
+    /// keeps its terminal, calibrate prints a summary when it ends, and the
+    /// job's exit code is passed through.
+    Run(RunArgs),
+    /// Turn a recorded session into a self-contained HTML report.
+    Report(ReportArgs),
+    /// Compare two recorded sessions, and optionally fail on a slowdown.
+    Compare(CompareArgs),
     /// Verify the collector pipeline: print raw samples as JSON to stdout.
     Probe(ProbeArgs),
     /// Benchmark a model file across multiple inference runtimes.
@@ -279,6 +290,138 @@ pub struct WatchArgs {
     /// Extra header for OTLP requests, e.g. `Authorization=Bearer abc` (repeatable).
     #[arg(long = "otlp-header", value_name = "KEY=VALUE", value_parser = parse_header)]
     pub otlp_headers: Vec<(String, String)>,
+}
+
+/// Arguments accepted by `calibrate run`.
+#[derive(Debug, clap::Args)]
+pub struct RunArgs {
+    /// The training command, after `--`.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub command: Vec<std::ffi::OsString>,
+
+    /// Do not instrument Python; use GPU counters only.
+    #[arg(long)]
+    pub no_hook: bool,
+
+    /// `phases` also times compute and optimizer separately, at some cost in
+    /// throughput.
+    #[arg(long, value_enum, default_value = "step")]
+    pub sync: SyncMode,
+
+    /// Print a one-line status every this many seconds (0 = only the summary).
+    #[arg(long, value_name = "SECS", default_value = "60", value_parser = parse_non_negative_f64)]
+    pub status_every: f64,
+
+    /// Hourly GPU cost in USD (e.g. 2.49). Enables dollar-denominated waste.
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
+    pub cost_per_hour: Option<f64>,
+
+    /// Sampling interval in seconds (0.1 – 3600). Default 1, or the config file value.
+    #[arg(short, long, value_name = "SECS", value_parser = parse_interval)]
+    pub interval: Option<f64>,
+
+    /// Target MFU percentage used for "below target" and waste calculations.
+    #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
+    pub target_mfu: Option<f32>,
+
+    /// Which GPU profiling source to use for utilization (Linux/NVIDIA).
+    #[arg(long, value_enum)]
+    pub metrics_source: Option<MetricsSource>,
+
+    /// Directory where the training hook publishes its sockets.
+    #[arg(long, value_name = "DIR", env = "CALIBRATE_HOOK_DIR")]
+    pub hook_dir: Option<PathBuf>,
+
+    /// Append every snapshot as JSON Lines to this file.
+    #[arg(long, value_name = "FILE")]
+    pub record: Option<PathBuf>,
+
+    /// Append every raw sample tick as JSON Lines (replayable with `watch --replay`).
+    #[arg(long, value_name = "FILE")]
+    pub record_raw: Option<PathBuf>,
+
+    /// Write an HTML report of the session to this file when the job ends.
+    #[arg(long, value_name = "FILE")]
+    pub report: Option<PathBuf>,
+
+    /// Serve Prometheus metrics on this address (e.g. `0.0.0.0:9400`).
+    #[arg(long, value_name = "ADDR")]
+    pub prometheus_listen: Option<String>,
+
+    /// Push metrics to an OpenTelemetry collector over OTLP/HTTP.
+    #[arg(long, value_name = "URL")]
+    pub otlp_endpoint: Option<String>,
+
+    /// Extra header for OTLP requests (repeatable).
+    #[arg(long = "otlp-header", value_name = "KEY=VALUE", value_parser = parse_header)]
+    pub otlp_headers: Vec<(String, String)>,
+}
+
+/// Arguments accepted by `calibrate report`.
+#[derive(Debug, clap::Args)]
+pub struct ReportArgs {
+    /// A `--record` file, or a `--record-raw` trace.
+    #[arg(value_name = "FILE")]
+    pub input: PathBuf,
+
+    /// Where to write the page. Default: the input with an `.html` extension.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+
+    /// Heading of the report.
+    #[arg(long, value_name = "TEXT")]
+    pub title: Option<String>,
+
+    /// Hourly GPU cost in USD (raw traces only; recordings carry their own).
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
+    pub cost_per_hour: Option<f64>,
+
+    /// Target MFU percentage (raw traces only).
+    #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
+    pub target_mfu: Option<f32>,
+}
+
+/// Arguments accepted by `calibrate compare`.
+#[derive(Debug, clap::Args)]
+pub struct CompareArgs {
+    /// The reference session (`--record` file or `--record-raw` trace).
+    #[arg(value_name = "BASELINE")]
+    pub baseline: PathBuf,
+
+    /// The session to judge against it.
+    #[arg(value_name = "CURRENT")]
+    pub current: PathBuf,
+
+    /// Exit with status 3 if throughput (samples/s, else tokens/s, else MFU)
+    /// fell by more than this percentage.
+    #[arg(long, value_name = "PCT", value_parser = parse_non_negative_f64)]
+    pub fail_on_regression: Option<f64>,
+
+    /// Output format on stdout.
+    #[arg(short, long, value_enum, default_value = "terminal")]
+    pub output: CompareOutput,
+
+    /// Hourly GPU cost in USD (raw traces only).
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
+    pub cost_per_hour: Option<f64>,
+}
+
+/// Output format for `calibrate compare`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CompareOutput {
+    Terminal,
+    /// For pull-request comments and CI job summaries.
+    Markdown,
+    Json,
+}
+
+/// How often the automatic hook synchronises the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum SyncMode {
+    /// Once per step: exact step time and data wait, negligible overhead.
+    Step,
+    /// Also around the optimizer: exact compute/optimizer split.
+    Phases,
 }
 
 /// Where per-GPU compute-utilization comes from.
@@ -684,6 +827,18 @@ mod tests {
         assert!(parse(&["bench", "-m", "a.onnx", "-b", "0"]).is_err());
         assert!(parse(&["bench", "-m", "a.onnx", "--iterations", "0"]).is_err());
         assert!(parse(&["bench", "-m", "a.onnx", "--timeout", "30"]).is_ok());
+    }
+
+    #[test]
+    fn run_takes_a_command_after_double_dash() {
+        let cli = parse(&["run", "-c", "2", "--", "python", "train.py", "--lr", "3e-4"]).unwrap();
+        let Commands::Run(r) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(r.cost_per_hour, Some(2.0));
+        assert_eq!(r.command, ["python", "train.py", "--lr", "3e-4"]);
+        assert!(parse(&["run"]).is_err());
+        assert!(parse(&["run", "--sync", "none", "--", "x"]).is_err());
     }
 
     #[test]

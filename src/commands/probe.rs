@@ -34,6 +34,7 @@ pub async fn run(args: ProbeArgs) -> Result<()> {
             interval: Duration::from_secs_f64(args.interval),
             metrics_source: args.metrics_source,
             hook_dir: hook::default_dir(),
+            visible_gpu_fallback: false,
         },
         stop.clone(),
     )?;

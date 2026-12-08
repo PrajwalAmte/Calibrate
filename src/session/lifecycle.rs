@@ -69,6 +69,8 @@ pub struct Analyzer {
     first_ts: Option<u64>,
     last_ts: Option<u64>,
     ticks: u64,
+    /// Framework the hook reported; kept after the training process exits.
+    framework: Option<String>,
     hist: Histogram<u64>,
     /// Best MFU source seen; percentiles and peak only ever describe this one.
     hist_source: MfuSource,
@@ -90,6 +92,7 @@ impl Analyzer {
             first_ts: None,
             last_ts: None,
             ticks: 0,
+            framework: None,
             hist: Histogram::new_with_max(1000, 3).expect("valid histogram bounds"),
             hist_source: MfuSource::Unavailable,
             peak_mfu: None,
@@ -139,6 +142,9 @@ impl Analyzer {
         let step_stats = steps::compute(&self.window);
 
         let latest = self.window.latest().expect("just pushed");
+        if let Some(f) = latest.hook_peers.iter().find_map(|p| p.framework.clone()) {
+            self.framework = Some(f);
+        }
         let gpus = self.gpu_statuses(latest, elapsed);
         let busy_mean = mfu::per_gpu_mean(&self.window, |g| g.busy_pct().map(f64::from));
         let divergence = (busy_mean.len() > 1).then(|| {
@@ -181,14 +187,12 @@ impl Analyzer {
             bottleneck,
             &RecContext {
                 accel: self.cfg.accelerator(),
-                framework: latest
-                    .hook_peers
-                    .iter()
-                    .find_map(|p| p.framework.as_deref()),
+                framework: self.framework.as_deref(),
                 mfu_pct: est.mfu_pct,
                 data_wait_pct: bd.data_wait_pct,
                 target_mfu: self.cfg.target_mfu,
-                hook_active: !latest.hook_peers.is_empty(),
+                // Steps outlive the connection when the job is shutting down.
+                hook_active: !latest.hook_peers.is_empty() || step_stats.is_some(),
                 steps: step_stats.as_ref(),
             },
         );

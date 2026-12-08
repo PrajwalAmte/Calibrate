@@ -6,6 +6,9 @@ the time goes, and the one change most likely to help. Benchmark inference
 runtimes. Plan and cost a fine-tuning run against live cloud pricing.
 
 ```bash
+calibrate run -- python train.py                        # measure a job, no code changes
+calibrate run --report run.html -- python train.py      # ...and get a shareable report
+calibrate compare before.jsonl after.jsonl              # did that change help?
 calibrate watch --pid 38291 --cost-per-hour 2.49        # live TUI (q / Esc / Ctrl+C to quit)
 calibrate watch --process-name "train\.py" --output json  # versioned JSON lines
 calibrate watch --gpus all --output none --prometheus-listen 0.0.0.0:9400   # node agent
@@ -22,7 +25,7 @@ always says which one it used:
 
 | Source | How | When | Shown as |
 |---|---|---|---|
-| **Instrumented** | FLOPs and step times reported by the [Python hook](docs/hook.md) | any GPU, three lines of code | `MFU` |
+| **Instrumented** | FLOPs and step times reported by the training process | `calibrate run`, or the [Python hook](docs/hook.md) | `MFU` |
 | **Tensor-active** | tensor-core pipe activity × clock, from NVML GPM or DCGM | Hopper+ (GPM), A100/L4/L40S… (DCGM) | `MFU (est., tensor-core activity)` |
 | **Kernel-busy** | NVML "GPU utilization" × clock | everywhere | `MFU upper bound (GPU busy time)` |
 
@@ -66,6 +69,9 @@ write-up are in [evidence/calibrate](evidence/calibrate/README.md).
 
 | Command | Description |
 |---|---|
+| `run` | Start a training command and measure it, with no code changes |
+| `report` | Turn a recorded session into a self-contained HTML report |
+| `compare` | Compare two recorded sessions; optionally fail on a slowdown |
 | `diagnose` | Check the driver stack, profiling support (GPM/DCGM), process visibility, config and network |
 | `watch` | Live efficiency analysis of a process tree (`--pid`, `--process-name`, `--auto`), of devices (`--gpus`), or of a recorded trace (`--replay`) |
 | `probe` | Stream raw sample ticks as JSON to verify collection on a new machine |
@@ -106,6 +112,79 @@ cargo install --git https://github.com/PrajwalAmte/Calibrate --locked
 On Linux, NVML (`libnvidia-ml.so.1`, shipped with the NVIDIA driver) is loaded
 at runtime — the binary has no hard dependency on it, and no OpenSSL
 dependency (TLS uses rustls with the system trust store).
+
+---
+
+## calibrate run
+
+Put it in front of your training command:
+
+```bash
+calibrate run -- python train.py --lr 3e-4
+```
+
+```bash
+calibrate run --cost-per-hour 2.49 --record run.jsonl -- torchrun --nproc-per-node=8 train.py
+```
+
+PyTorch is instrumented automatically, with nothing to install or import: plain
+loops, Hugging Face Trainer, Lightning, `torchrun` and `torch.compile`. Your
+job keeps its terminal and its exit code; calibrate writes only to stderr, a
+status line each minute and a summary at the end.
+
+| Measured automatically | How |
+|---|---|
+| Step time and data wait | from `optimizer.step()` and the model's forward calls |
+| Tokens | non-padding positions of `attention_mask`, else every input position |
+| MFU | `6N` per token (`4N` for LoRA) for dense transformers on a GPU |
+
+Where it cannot be sure, it does not guess: for other architectures and
+mixture-of-experts models you still get step times, and MFU comes from GPU
+counters. A script that already uses the [hook](docs/hook.md) keeps its own
+numbers. Needs PyTorch 2.2 or newer; any other program is monitored through
+GPU counters.
+
+---
+
+## Reports and comparisons
+
+```bash
+calibrate run --record before.jsonl --report before.html -- python train.py
+```
+
+The report is one HTML file with no server and no external requests: headline
+figures, where the time went, MFU, throughput, GPU use and memory over time,
+and the recommendation. Send it to a teammate or attach it to a pull request.
+Its title carries the script name only, never your command's arguments, and the
+page does not include the hostname.
+
+Change something, record again, and compare:
+
+```bash
+calibrate compare before.jsonl after.jsonl
+```
+
+This is a real comparison on a MacBook Air M1 after removing an artificial
+120 ms input delay from a small PyTorch job:
+
+```text
+                         baseline      current      change
+Samples/s                    44.3          131     +196.6%  better
+Tokens/s                     2126         6306     +196.6%  better
+MFU                          1.7%         5.2%    +3.5 pts  better
+Step time (p50)            181 ms      58.7 ms      -67.6%
+Data wait                   64.4%        16.1%   -48.3 pts  better
+```
+
+`report` and `compare` also read `--record-raw` traces. To block slowdowns in
+pull requests, use the [GitHub Action](docs/ci.md):
+
+```yaml
+- uses: PrajwalAmte/Calibrate@vX.Y.Z
+  with:
+    command: python train.py --max-steps 300
+    baseline: perf/baseline.jsonl
+```
 
 ---
 

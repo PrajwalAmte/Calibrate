@@ -5,6 +5,11 @@ times, an exact data-wait / compute / optimizer split, and MFU from declared
 FLOPs. It has no dependencies and cannot break training — every error inside
 it is swallowed.
 
+**You may not need to write any code.** `calibrate run -- python train.py`
+loads this hook and instruments PyTorch for you; see
+[Automatic instrumentation](#automatic-instrumentation). Add the hook yourself
+when you want to declare tokens or FLOPs precisely.
+
 ```bash
 pip install ./python
 ```
@@ -54,6 +59,34 @@ L.Trainer(callbacks=[lightning_callback(tokens_fn=lambda b: int(b["attention_mas
 
 With gradient accumulation the HF callback reports optimizer steps, so data
 loading between micro-batches is counted as compute.
+
+## Automatic instrumentation
+
+`calibrate run` writes this package to a temporary directory, puts it first on
+`PYTHONPATH`, and instruments PyTorch as the script imports it:
+
+| | Rule |
+|---|---|
+| Step ends | after `torch.optim.Optimizer.step()` (global optimizer hooks, PyTorch ≥ 2.2) |
+| Step begins | first gradient-enabled forward of the model since the previous step |
+| Model | outermost module owning at least half of the optimized parameters |
+| Tokens | non-zero positions of `attention_mask` when it matches the input ids, else all positions |
+| FLOPs | as `start(model=...)` below, with the observed sequence length; `4N` when under half the parameters are trainable |
+| No FLOPs | model not on a GPU, mixture-of-experts, or no attention layers and no transformer config |
+
+Gradient accumulation counts as one step. Forwards under `torch.no_grad()`
+(evaluation, generation) are ignored, and the time around them is not counted
+as data wait. Nothing is attached to your model object, so saved checkpoints
+do not depend on calibrate. `--sync phases` adds the compute/optimizer split.
+
+Check the first lines it prints: they name the model it found and how tokens
+are counted. Limits:
+
+* Labels masked with `-100` but not in `attention_mask` count as real tokens.
+* Encoder-decoder models count encoder tokens only.
+* Training that never calls an optimizer through `torch.optim` (for example
+  hand-written updates) is not detected.
+* Interpreters started with `-I`, `-E` or `-S` ignore `PYTHONPATH`.
 
 ## Synchronisation modes
 

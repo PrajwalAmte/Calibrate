@@ -76,6 +76,13 @@ samples_per_sec, ranks`. Timing fields exclude the first 10 (warm-up) steps.
   "primary_bottleneck": "below_target_mfu", "cost": {...} }
 ```
 
+## `compare --output json`
+
+`rows[]` (`metric`, `unit`, `baseline`, `current`, `change`, `points`,
+`verdict`), `gate` (`metric`, `change_pct`; `null` when nothing is comparable)
+and `notes[]`. `change` is a relative percentage, or a difference in points
+when `points` is true.
+
 ## Raw traces (`--record-raw`)
 
 First line is a header, then one tick per line:

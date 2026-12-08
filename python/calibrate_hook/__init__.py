@@ -12,6 +12,9 @@ Usage::
             optimizer.step()
             optimizer.zero_grad()
 
+(To measure a script without editing it at all, use
+``calibrate run -- python train.py``.)
+
 Then run ``calibrate watch --pid <training pid>`` (or ``--process-name``);
 calibrate finds the hook automatically and reports *measured* MFU instead of
 a hardware estimate.
@@ -71,9 +74,23 @@ def transformer_flops_per_token(
     return per_param * float(n_params) + attn
 
 
+def _param_counts(model: Any) -> "tuple[int, int]":
+    """``(total, trainable)`` logical parameters."""
+    total = trainable = 0
+    for p in model.parameters():
+        n = int(p.numel())
+        # bitsandbytes packs two 4-bit weights into each stored byte.
+        if type(p).__name__ == "Params4bit":
+            n *= 2
+        total += n
+        if getattr(p, "requires_grad", True):
+            trainable += n
+    return total, trainable
+
+
 def _count_params(model: Any) -> Optional[int]:
     try:
-        return int(sum(p.numel() for p in model.parameters()))
+        return _param_counts(model)[0]
     except Exception:
         return None
 
@@ -141,9 +158,12 @@ class Hook:
         world_size: Optional[int] = None,
         clock: Callable[[], float] = time.perf_counter,
         server: Optional[HookServer] = None,
+        device: Optional[str] = None,
+        auto: bool = False,
     ) -> None:
         if sync not in _SYNC_MODES:
             raise ValueError(f"sync must be one of {_SYNC_MODES}")
+        _register(self, auto)
         self.flops_per_token = flops_per_token
         self.sync = sync
         self._clock = clock
@@ -164,7 +184,7 @@ class Hook:
             "rank": self.rank,
             "world_size": self.world_size,
             "framework": framework,
-            "device": _device_name(),
+            "device": device or _device_name(),
             "sync": sync,
             "hook_version": __version__,
         }
@@ -172,12 +192,22 @@ class Hook:
 
     # Explicit API -----------------------------------------------------------
 
-    def step_begin(self) -> None:
+    def step_begin(self, at: Optional[float] = None) -> None:
+        """Start a step now, or at an earlier reading of the hook's clock."""
         try:
-            self._begin = self._clock()
+            self._begin = self._clock() if at is None else at
             self._phases = {}
         except Exception:
             pass
+
+    def add_phase(self, name: str, seconds: float) -> None:
+        """Record an already-measured phase (reported with ``sync="phases"``)."""
+        self._phases[name] = self._phases.get(name, 0.0) + max(0.0, seconds)
+
+    def reset_gap(self) -> None:
+        """Do not count the time since the last step as data wait (evaluation,
+        checkpointing)."""
+        self._last_end = None
 
     def step_end(
         self,
@@ -269,6 +299,27 @@ class Hook:
 
 _GLOBAL: Optional[Hook] = None
 _GLOBAL_LOCK = threading.Lock()
+
+# ``calibrate run`` instruments scripts automatically. A hook created by the
+# training code itself replaces that, so a step is never reported twice.
+_AUTO_HOOK: Optional[Hook] = None
+_MANUAL = False
+
+
+def _register(hook: Hook, auto: bool) -> None:
+    global _AUTO_HOOK, _MANUAL
+    if auto:
+        _AUTO_HOOK = hook
+        return
+    _MANUAL = True
+    if _AUTO_HOOK is not None:
+        # Both would bind the same socket path.
+        _AUTO_HOOK.close()
+        _AUTO_HOOK = None
+
+
+def _manual_in_use() -> bool:
+    return _MANUAL
 
 
 def start(

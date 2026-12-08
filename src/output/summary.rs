@@ -1,3 +1,4 @@
+use crate::metrics::breakdown::BreakdownSource;
 use crate::metrics::units::{fmt_hms, fmt_mib, fmt_opt, fmt_pct, fmt_temp, fmt_usd};
 use crate::session::state::SessionSnapshot;
 
@@ -33,13 +34,17 @@ pub struct SummaryReport;
 
 impl SummaryReport {
     pub fn render(s: &SessionSnapshot) -> String {
+        Self::render_titled(s, "calibrate watch — session summary")
+    }
+
+    pub fn render_titled(s: &SessionSnapshot, title: &str) -> String {
         let mut out = String::new();
         let mut line = |l: String| {
             out.push_str(&l);
             out.push('\n');
         };
         line(String::new());
-        line("calibrate watch — session summary".into());
+        line(title.into());
         line(format!("  GPU              : {}", s.gpu_name));
         line(format!(
             "  Duration         : {}   ({} samples, GPU counters: {})",
@@ -74,6 +79,22 @@ impl SummaryReport {
             if let Some(t) = st.tokens_per_sec {
                 line(format!("  Throughput       : {t:.0} tokens/s"));
             }
+        }
+        if s.breakdown.source == BreakdownSource::Instrumented {
+            let b = &s.breakdown;
+            // Without per-phase timing, optimizer time is part of compute.
+            let split = if b.optimizer_pct > 0.0 {
+                format!(
+                    "{:.0}% compute, {:.0}% optimizer",
+                    b.compute_pct, b.optimizer_pct
+                )
+            } else {
+                format!("{:.0}% compute + optimizer", b.compute_pct)
+            };
+            line(format!(
+                "  Time split       : {split}, {:.0}% data wait (measured)",
+                b.data_wait_pct
+            ));
         }
         for g in &s.gpus {
             line(format!(

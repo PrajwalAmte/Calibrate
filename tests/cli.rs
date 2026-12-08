@@ -581,3 +581,194 @@ fn real_gpu_traces_replay_cleanly() {
         }
     }
 }
+
+// ── calibrate run ────────────────────────────────────────────────────────────
+
+#[cfg(unix)]
+#[test]
+fn run_passes_through_output_and_exit_code() {
+    let env = Env::new();
+    env.cmd()
+        .args(["run", "--", "sh", "-c", "echo from-the-job; exit 7"])
+        .assert()
+        .code(7)
+        // The job's stdout is untouched: calibrate only writes to stderr.
+        .stdout("from-the-job\n")
+        .stderr(predicate::str::contains("started PID"));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_gives_the_job_the_hook_and_keeps_its_python_path() {
+    let env = Env::new();
+    env.cmd()
+        .env("PYTHONPATH", "/already/here")
+        .args([
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "echo \"$PYTHONPATH\"; echo $CALIBRATE_RUN_SYNC",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::is_match("^[^:]*calibrate-run-[^:]*:/already/here\nstep\n$").unwrap(),
+        );
+    env.cmd()
+        .env_remove("PYTHONPATH")
+        .args([
+            "run",
+            "--no-hook",
+            "--",
+            "sh",
+            "-c",
+            "echo \"[$PYTHONPATH]\"",
+        ])
+        .assert()
+        .success()
+        .stdout("[]\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_records_the_session() {
+    let env = Env::new();
+    let record = env.home.path().join("run.jsonl");
+    env.cmd()
+        .args(["run", "--interval", "0.2", "--record"])
+        .arg(&record)
+        .args(["--", "sleep", "1"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("calibrate run — summary"));
+    let lines = json_lines(&std::fs::read(&record).unwrap());
+    assert!(lines.len() >= 2);
+    assert_eq!(lines.last().unwrap()["event"], "session_end");
+}
+
+#[test]
+fn run_reports_a_command_that_cannot_start() {
+    Env::new()
+        .cmd()
+        .args(["run", "--", "calibrate-no-such-command"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot start"));
+}
+
+// ── calibrate report / compare ───────────────────────────────────────────────
+
+#[test]
+fn report_writes_a_self_contained_page() {
+    let env = Env::new();
+    let out = env.home.path().join("r.html");
+    env.cmd()
+        .arg("report")
+        .arg(fixture("hooked_instrumented.jsonl"))
+        .args(["--title", "My run", "-c", "2", "-o"])
+        .arg(&out)
+        .assert()
+        .success();
+    let page = std::fs::read_to_string(&out).unwrap();
+    assert!(page.starts_with("<!DOCTYPE html>"));
+    assert!(page.contains("\"title\":\"My run\""));
+    assert!(page.contains("\"mfu_source\":\"instrumented\""));
+}
+
+/// A recording whose throughput is `tps` tokens per second.
+fn recording(env: &Env, name: &str, tps: u32) -> PathBuf {
+    let path = env.home.path().join(name);
+    let line = format!(
+        r#"{{"event":"snapshot","schema_version":1,"elapsed_secs":90,"gpu_name":"G","mfu":{{"mfu_pct":20,"source":"instrumented"}},"steps":{{"p50_ms":100,"tokens_per_sec":{tps}}}}}"#
+    );
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    path
+}
+
+#[test]
+fn compare_gates_on_throughput() {
+    let env = Env::new();
+    let base = recording(&env, "base.jsonl", 1000);
+    let slower = recording(&env, "slower.jsonl", 850);
+    let compare = |current: &Path, limit: &str| {
+        let mut c = env.cmd();
+        c.arg("compare").arg(&base).arg(current).args([
+            "--fail-on-regression",
+            limit,
+            "-o",
+            "markdown",
+        ]);
+        c.assert()
+    };
+    compare(&slower, "10")
+        .code(3)
+        .stdout(predicate::str::contains(
+            "| Tokens/s | 1000 | 850 | -15.0% | ❌ worse |",
+        ))
+        .stderr(predicate::str::contains("regression"));
+    compare(&slower, "20").success();
+    compare(&base, "0").success();
+}
+
+#[test]
+fn compare_does_not_pass_a_gate_it_cannot_measure() {
+    let env = Env::new();
+    env.cmd()
+        .arg("compare")
+        .arg(fixture("kernel_busy_only_a10g.jsonl"))
+        .arg(fixture("hooked_instrumented.jsonl"))
+        .args(["--fail-on-regression", "5"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("needs throughput"));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_can_write_a_report() {
+    let env = Env::new();
+    let out = env.home.path().join("r.html");
+    env.cmd()
+        .args(["run", "--interval", "0.2", "--report"])
+        .arg(&out)
+        .args(["--", "sh", "-c", "sleep 1", "--secret-token"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("report: "));
+    let page = std::fs::read_to_string(&out).unwrap();
+    assert!(page.contains("calibrate run — sh"));
+    assert!(!page.contains("secret-token"));
+}
+
+/// The GitHub Action's script, run against this build.
+#[cfg(unix)]
+#[test]
+fn action_script_records_compares_and_fails_on_regression() {
+    let env = Env::new();
+    let out = env.home.path().join("out");
+    let summary = env.home.path().join("summary.md");
+    let baseline = recording(&env, "base.jsonl", 1000);
+    let action = |command: &str, baseline: &Path| {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/action.sh");
+        let mut c = Command::new(script);
+        c.env("HOME", env.home.path())
+            .env("CALIBRATE_OFFLINE", "1")
+            .env("CALIBRATE_BIN", env!("CARGO_BIN_EXE_calibrate"))
+            .env("CALIBRATE_OUT", &out)
+            .env("CALIBRATE_COMMAND", command)
+            .env("CALIBRATE_BASELINE", baseline)
+            .env("GITHUB_STEP_SUMMARY", &summary);
+        c.assert()
+    };
+    // No baseline yet: record, report and pass.
+    action("sleep 1", Path::new("")).success();
+    assert!(out.join("current.jsonl").is_file() && out.join("report.html").is_file());
+    assert!(std::fs::read_to_string(&summary)
+        .unwrap()
+        .contains("no baseline yet"));
+    // A failing job fails the step with the job's status.
+    action("exit 9", &baseline).code(9);
+    // A baseline with throughput against a run without any: must not pass.
+    action("sleep 1", &baseline).code(1);
+}

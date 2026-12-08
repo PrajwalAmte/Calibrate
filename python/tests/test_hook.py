@@ -49,6 +49,22 @@ def connect(path, timeout=5.0):
             time.sleep(0.05)
 
 
+class BacklogTest(unittest.TestCase):
+    def test_a_backlog_larger_than_the_socket_buffer_arrives_whole(self):
+        # Attaching mid-run: macOS accepts only 8 KiB before send() would block.
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            server = HookServer({"v": 1, "type": "hello", "pid": 1}, d)
+            for i in range(64):
+                server.publish({"v": 1, "type": "step", "step": i, "pad": "x" * 400})
+            client = connect(socket_path(hook_dir=d))
+            lines = read_lines(client, 65)
+            self.assertEqual(len(lines), 65)
+            server.publish({"v": 1, "type": "step", "step": 64})
+            self.assertEqual(read_lines(client, 1)[0]["step"], 64, "still connected")
+            client.close()
+            server.close()
+
+
 class FlopsTest(unittest.TestCase):
     def test_full_and_lora(self):
         self.assertEqual(transformer_flops_per_token(1e9), 6e9)

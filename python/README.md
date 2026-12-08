@@ -5,6 +5,10 @@ three lines to a training loop and `calibrate watch` reports **measured** MFU,
 step times and an exact data-wait / compute / optimizer breakdown, instead of
 hardware-counter estimates.
 
+To measure a script without editing it, use `calibrate run -- python train.py`:
+the binary carries this package and instruments PyTorch itself. Install it only
+to add the calls below:
+
 ```bash
 pip install ./python        # from a calibrate checkout
 ```

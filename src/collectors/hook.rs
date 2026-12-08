@@ -94,6 +94,9 @@ pub struct HookClient {
     #[cfg(unix)]
     conns: HashMap<u32, Conn>,
     peers: HashMap<u32, HookPeer>,
+    /// Closed connections whose peer is forgotten on the next poll, so a job
+    /// shorter than one poll still reports who it was.
+    departed: Vec<u32>,
 }
 
 impl HookClient {
@@ -103,6 +106,7 @@ impl HookClient {
             #[cfg(unix)]
             conns: HashMap::new(),
             peers: HashMap::new(),
+            departed: Vec::new(),
         }
     }
 
@@ -119,6 +123,9 @@ impl HookClient {
         use std::io::{ErrorKind, Read};
         use std::os::unix::net::UnixStream;
 
+        for pid in self.departed.drain(..) {
+            self.peers.remove(&pid);
+        }
         for &pid in pids {
             if self.conns.contains_key(&pid) {
                 continue;
@@ -186,7 +193,7 @@ impl HookClient {
         }
         for pid in dead {
             self.conns.remove(&pid);
-            self.peers.remove(&pid);
+            self.departed.push(pid);
         }
         events
     }

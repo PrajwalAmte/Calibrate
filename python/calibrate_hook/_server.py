@@ -16,6 +16,49 @@ import threading
 from typing import Any, Deque, Dict, List, Optional
 
 _BACKLOG = 64  # recent events replayed to a newly connected watcher
+# Unsent bytes a watcher may fall behind by before it is dropped. Socket
+# buffers are small (8 KiB on macOS), so a short queue is normal.
+_MAX_PENDING = 1 << 20
+
+
+class _Client:
+    """A watcher and the bytes its socket has not accepted yet."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock = sock
+        self.pending = bytearray()
+
+    def send(self, data: bytes = b"") -> bool:
+        """Queue ``data`` and write what fits. Never blocks; False = drop."""
+        self.pending += data
+        try:
+            while self.pending:
+                del self.pending[: self.sock.send(self.pending)]
+        except (BlockingIOError, InterruptedError):
+            pass
+        except Exception:
+            self.close()
+            return False
+        if len(self.pending) > _MAX_PENDING:
+            self.close()
+            return False
+        return True
+
+    def finish(self) -> None:
+        """Give the last events a moment to leave before closing."""
+        try:
+            if self.pending:
+                self.sock.settimeout(0.5)
+                self.sock.sendall(bytes(self.pending))
+        except Exception:
+            pass
+        self.close()
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except Exception:
+            pass
 
 
 def socket_path(pid: Optional[int] = None, hook_dir: Optional[str] = None) -> str:
@@ -27,7 +70,7 @@ class HookServer:
     def __init__(self, hello: Dict[str, Any], hook_dir: Optional[str] = None) -> None:
         self._hello = (json.dumps(hello) + "\n").encode()
         self._backlog: Deque[bytes] = collections.deque(maxlen=_BACKLOG)
-        self._clients: List[socket.socket] = []
+        self._clients: List[_Client] = []
         self._lock = threading.Lock()
         self._owner_pid = os.getpid()
         self._closed = False
@@ -64,37 +107,23 @@ class HookServer:
     def _accept_loop(self) -> None:
         while not self._closed and self._sock is not None:
             try:
-                r, _, _ = select.select([self._sock], [], [], 0.5)
+                with self._lock:
+                    behind = [c.sock for c in self._clients if c.pending]
+                r, w, _ = select.select([self._sock], behind, [], 0.05 if behind else 0.2)
+                if w:
+                    with self._lock:
+                        self._clients = [c for c in self._clients if not c.pending or c.send()]
                 if not r:
                     continue
                 conn, _ = self._sock.accept()
                 conn.setblocking(False)
+                client = _Client(conn)
                 with self._lock:
-                    payload = self._hello + b"".join(self._backlog)
-                    if self._send(conn, payload):
-                        self._clients.append(conn)
+                    if client.send(self._hello + b"".join(self._backlog)):
+                        self._clients.append(client)
             except Exception:
                 if self._closed:
                     return
-
-    @staticmethod
-    def _send(conn: socket.socket, data: bytes) -> bool:
-        try:
-            conn.sendall(data)
-            return True
-        except (BlockingIOError, InterruptedError):
-            # A watcher that cannot keep up is dropped rather than stalling training.
-            try:
-                conn.close()
-            except Exception:
-                pass
-            return False
-        except Exception:
-            try:
-                conn.close()
-            except Exception:
-                pass
-            return False
 
     def publish(self, msg: Dict[str, Any]) -> None:
         if self._closed or os.getpid() != self._owner_pid:
@@ -105,7 +134,7 @@ class HookServer:
             return
         with self._lock:
             self._backlog.append(line)
-            self._clients = [c for c in self._clients if self._send(c, line)]
+            self._clients = [c for c in self._clients if c.send(line)]
 
     @property
     def client_count(self) -> int:
@@ -119,10 +148,7 @@ class HookServer:
         self._closed = True
         with self._lock:
             for c in self._clients:
-                try:
-                    c.close()
-                except Exception:
-                    pass
+                c.finish()
             self._clients = []
         if self._sock is not None:
             try:

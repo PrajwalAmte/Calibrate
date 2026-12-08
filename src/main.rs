@@ -15,6 +15,7 @@ mod net;
 mod output;
 mod plan;
 mod process;
+mod report;
 mod session;
 mod util;
 
@@ -43,6 +44,9 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Diagnose(args) => commands::diagnose::run(args).await,
         Commands::Watch(args) => commands::watch::run(args).await,
+        Commands::Run(args) => commands::run::run(args).await,
+        Commands::Report(args) => commands::report::run_report(args).await,
+        Commands::Compare(args) => commands::report::run_compare(args).await,
         Commands::Probe(args) => commands::probe::run(args).await,
         Commands::Bench(args) => commands::bench::run(args).await,
         Commands::Plan(args) => commands::plan::run(args).await,
