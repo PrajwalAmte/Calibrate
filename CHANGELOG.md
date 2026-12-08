@@ -3,6 +3,13 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
+## [Unreleased]
+
+### Security
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). Released
+  binaries were not affected: both need the `raw_value` feature, which
+  calibrate does not enable.
+
 ## [0.2.2]
 
 Security and maintenance release: no new features, and the JSON schemas are
