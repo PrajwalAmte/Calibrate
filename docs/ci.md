@@ -17,7 +17,7 @@ jobs:
     runs-on: [self-hosted, gpu]
     steps:
       - uses: actions/checkout@v7
-      - uses: PrajwalAmte/Calibrate@vX.Y.Z      # the release you want
+      - uses: PrajwalAmte/Calibrate@v0.3.0
         with:
           command: python train.py --max-steps 300
           baseline: perf/baseline.jsonl

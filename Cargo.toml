@@ -1,6 +1,6 @@
 [package]
 name = "calibrate"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 authors = ["Prajwal Amte <prajwalamte@gmail.com>"]
 description = "GPU training efficiency analyzer — MFU, bottleneck detection, cost planning and exporters for NVIDIA and Apple Silicon workloads"

@@ -38,7 +38,7 @@ spec:
           resources:
             limits: { nvidia.com/gpu: 8 }
         - name: calibrate
-          image: ghcr.io/prajwalamte/calibrate:0.2.2
+          image: ghcr.io/prajwalamte/calibrate:0.3.0
           args:
             - watch
             - --process-name=torchrun

@@ -85,7 +85,7 @@ write-up are in [evidence/calibrate](evidence/calibrate/README.md).
 **Release binaries** (from v0.2.0) — Linux x86-64 / ARM64 (glibc ≥ 2.17) and macOS:
 
 ```bash
-VERSION=v0.2.2 TARGET=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, aarch64-apple-darwin
+VERSION=v0.3.0 TARGET=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, aarch64-apple-darwin
 curl -LO https://github.com/PrajwalAmte/Calibrate/releases/download/$VERSION/calibrate-$VERSION-$TARGET.tar.gz
 curl -LO https://github.com/PrajwalAmte/Calibrate/releases/download/$VERSION/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
@@ -98,7 +98,7 @@ Every artifact has a signed build-provenance attestation
 **Container image** (linux/amd64, linux/arm64):
 
 ```bash
-docker run --rm --gpus all ghcr.io/prajwalamte/calibrate:0.2.2 diagnose
+docker run --rm --gpus all ghcr.io/prajwalamte/calibrate:0.3.0 diagnose
 ```
 
 **From source** (Rust 1.88+):
@@ -180,7 +180,7 @@ Data wait                   64.4%        16.1%   -48.3 pts  better
 pull requests, use the [GitHub Action](docs/ci.md):
 
 ```yaml
-- uses: PrajwalAmte/Calibrate@vX.Y.Z
+- uses: PrajwalAmte/Calibrate@v0.3.0
   with:
     command: python train.py --max-steps 300
     baseline: perf/baseline.jsonl

@@ -3,7 +3,10 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
-## [Unreleased]
+## [0.3.0]
+
+Measure a training job without changing its code, share the result, and catch
+slowdowns in CI. The `watch` and `plan` JSON schemas are unchanged.
 
 ### Added
 - `calibrate run -- <command>`: measured step times and MFU with no training

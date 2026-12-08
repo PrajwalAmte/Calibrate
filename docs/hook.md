@@ -123,7 +123,7 @@ Newline-delimited JSON over a Unix stream socket, server → client only.
 
 ```json
 {"v":1,"type":"hello","pid":4242,"rank":0,"world_size":8,"framework":"pytorch",
- "device":"cuda:0","sync":"step","hook_version":"0.2.2"}
+ "device":"cuda:0","sync":"step","hook_version":"0.3.0"}
 {"v":1,"type":"step","pid":4242,"rank":0,"step":17,"t_end_ms":1760000000000,
  "step_s":0.412,"data_s":0.051,"compute_s":0.301,"optimizer_s":0.042,
  "tokens":65536,"samples":32,"flops":3.1e15}

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "calibrate-hook"
-version = "0.2.2"
+version = "0.3.0"
 description = "Training-loop instrumentation for the calibrate GPU efficiency analyzer (measured MFU and step breakdown)"
 readme = "README.md"
 requires-python = ">=3.9"
