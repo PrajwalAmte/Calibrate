@@ -9,7 +9,12 @@ targets = [
 
 [advisories]
 version = 2
-yanked = "deny"
+# A yanked release is a maintainer's "don't use this" notice, not a
+# vulnerability (those are RUSTSEC advisories, which still fail the check).
+# Yanks happen at random: serde, serde_json and pin-project-lite have each
+# broken this check within weeks. Warn so it stays visible; the weekly
+# Dependabot PR picks up the replacement release.
+yanked = "warn"
 # `unmaintained` defaults to "workspace": only crates calibrate depends on
 # directly are reported, not transitive ones. `paste` (archived proc-macro via
 # ratatui 0.29 and metal 0.29, compile-time only, no known vulnerability) is

@@ -2,7 +2,9 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
-    schedule: { interval: weekly }
+    # Daily so a yanked or advisory-affected release is replaced within a day.
+    # Grouped, so it is still at most one PR.
+    schedule: { interval: daily }
     open-pull-requests-limit: 5
     groups:
       minor-and-patch:
