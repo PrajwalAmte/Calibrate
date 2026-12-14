@@ -3,6 +3,22 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
+## [Unreleased]
+
+### Changed
+
+- `calibrate compare` no longer judges throughput between runs on a different
+  GPU type or GPU count. The table is still shown, but `--fail-on-regression`
+  (and the GitHub Action) fails with a clear message instead of passing or
+  failing on numbers from different hardware. The JSON output adds
+  `gate_skipped` with the reason.
+
+### Internal
+
+- Rate limits (the `run` status line, OTLP pushes and OTLP failure warnings)
+  share one `Throttle` helper that takes the time as an argument, so they are
+  tested without sleeping.
+
 ## [0.3.0]
 
 Measure a training job without changing its code, share the result, and catch

@@ -52,6 +52,83 @@ pub fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Outpu
     })
 }
 
+/// "At most once per `every`". The caller passes the time in, so the rule can
+/// be tested with made-up instants instead of sleeping.
+#[derive(Debug, Clone, Copy)]
+pub struct Throttle {
+    every: Duration,
+    last: Option<Instant>,
+}
+
+impl Throttle {
+    /// Ready immediately.
+    pub fn new(every: Duration) -> Self {
+        Self { every, last: None }
+    }
+
+    /// First ready `every` after `now`, as if it had just fired.
+    pub fn started_at(every: Duration, now: Instant) -> Self {
+        Self {
+            every,
+            last: Some(now),
+        }
+    }
+
+    pub fn ready(&self, now: Instant) -> bool {
+        self.last
+            .is_none_or(|t| now.saturating_duration_since(t) >= self.every)
+    }
+
+    pub fn fire(&mut self, now: Instant) {
+        self.last = Some(now);
+    }
+
+    /// Fire if ready; returns whether it fired.
+    pub fn try_fire(&mut self, now: Instant) -> bool {
+        let ready = self.ready(now);
+        if ready {
+            self.fire(now);
+        }
+        ready
+    }
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::*;
+
+    #[test]
+    fn fires_at_most_once_per_period_without_sleeping() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut t = Throttle::new(s(60));
+        assert!(t.try_fire(t0), "a new throttle is ready at once");
+        assert!(!t.try_fire(t0 + s(59)));
+        assert!(t.try_fire(t0 + s(60)), "exactly one period later");
+        assert!(!t.ready(t0 + s(119)));
+        assert!(t.ready(t0 + s(120)));
+    }
+
+    #[test]
+    fn started_throttle_waits_one_period_and_tolerates_clock_skew() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let mut t = Throttle::started_at(Duration::from_secs(5), t0);
+        assert!(!t.ready(t0));
+        // An instant before the last firing must not panic or fire.
+        assert!(!t.try_fire(t0 - Duration::from_secs(1)));
+        assert!(t.try_fire(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn fire_resets_the_period() {
+        let t0 = Instant::now();
+        let mut t = Throttle::new(Duration::from_secs(5));
+        t.fire(t0 + Duration::from_secs(3));
+        assert!(!t.ready(t0 + Duration::from_secs(7)));
+        assert!(t.ready(t0 + Duration::from_secs(8)));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

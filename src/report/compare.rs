@@ -38,6 +38,8 @@ pub struct Gate {
 pub struct Comparison {
     pub rows: Vec<Row>,
     pub gate: Option<Gate>,
+    /// Why there is no gate even though both runs have a comparable figure.
+    pub gate_skipped: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -89,10 +91,11 @@ fn usd_per_million_tokens(s: &Summary) -> Option<f64> {
 
 pub fn compare(a: &Summary, b: &Summary) -> Comparison {
     let mut notes = Vec::new();
-    if a.gpu_name != b.gpu_name {
+    let same_hardware = a.gpu_name == b.gpu_name && a.gpu_count == b.gpu_count;
+    if !same_hardware {
         notes.push(format!(
-            "Different hardware: {} vs {}.",
-            a.gpu_name, b.gpu_name
+            "Different hardware: {} x{} vs {} x{}. Throughput is shown but not judged.",
+            a.gpu_name, a.gpu_count, b.gpu_name, b.gpu_count
         ));
     }
     let same_source = a.mfu_source == b.mfu_source;
@@ -171,7 +174,24 @@ pub fn compare(a: &Summary, b: &Summary) -> Comparison {
             change_pct: (b - a) / a * 100.0,
         })
     });
-    Comparison { rows, gate, notes }
+    // Throughput on one GPU says nothing about a change measured on another:
+    // a faster runner would hide a regression, a slower one would invent one.
+    let (gate, gate_skipped) = match gate {
+        Some(_) if !same_hardware => (
+            None,
+            Some(format!(
+                "the runs used different hardware ({} x{} vs {} x{})",
+                a.gpu_name, a.gpu_count, b.gpu_name, b.gpu_count
+            )),
+        ),
+        g => (g, None),
+    };
+    Comparison {
+        rows,
+        gate,
+        gate_skipped,
+        notes,
+    }
 }
 
 fn value(v: Option<f64>, unit: &str) -> String {
@@ -304,6 +324,26 @@ mod tests {
         assert!(c.rows.iter().all(|r| r.metric != "MFU"));
         assert!(c.gate.is_none(), "nothing comparable to gate on");
         assert!(c.notes.iter().any(|n| n.contains("not compared")));
+    }
+
+    #[test]
+    fn never_gates_across_different_hardware() {
+        let a = summary("instrumented", 30.0, Some(1000.0), Some(10.0));
+        let mut b = summary("instrumented", 30.0, Some(2000.0), Some(20.0));
+        b.gpu_name = "Faster GPU".into();
+        let c = compare(&a, &b);
+        assert!(c.gate.is_none(), "a faster GPU must not hide a regression");
+        assert!(c
+            .gate_skipped
+            .as_deref()
+            .unwrap()
+            .contains("different hardware"));
+        assert!(c.notes.iter().any(|n| n.contains("not judged")));
+
+        let mut d = summary("instrumented", 30.0, Some(1000.0), Some(10.0));
+        d.gpu_count = 2;
+        assert!(compare(&a, &d).gate.is_none(), "GPU count matters too");
+        assert!(compare(&a, &a).gate_skipped.is_none());
     }
 
     #[test]

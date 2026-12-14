@@ -37,8 +37,10 @@ contain the runner's hostname; remove it first if your repository is public.
 
 **What is compared.** Samples per second, because padding cannot inflate it;
 tokens per second if samples are not reported; MFU only if neither is, and
-never between different kinds of MFU. If nothing is comparable the check fails
-instead of passing silently.
+never between different kinds of MFU. Runs on a different GPU type or GPU
+count are never judged against each other: the table is still shown, but the
+check fails and asks for a baseline from the same hardware. If nothing is
+comparable the check fails instead of passing silently.
 
 **Keeping it stable.**
 

@@ -27,6 +27,7 @@ use crate::output::summary::SummaryReport;
 use crate::output::OutputRenderer;
 use crate::report::TraceOptions;
 use crate::session::state::SessionSnapshot;
+use crate::util::Throttle;
 
 /// The training hook, carried in the binary so nothing needs installing.
 const HOOK_FILES: &[(&str, &str)] = &[
@@ -253,15 +254,13 @@ async fn measure(
 /// Status lines and the final summary, on stderr so the job's stdout is
 /// untouched.
 struct RunRenderer {
-    every: Option<Duration>,
-    last: Instant,
+    status: Option<Throttle>,
 }
 
 impl RunRenderer {
     fn new(every: Option<Duration>) -> Self {
         Self {
-            every,
-            last: Instant::now(),
+            status: every.map(|e| Throttle::started_at(e, Instant::now())),
         }
     }
 }
@@ -286,8 +285,10 @@ fn status_line(s: &SessionSnapshot) -> String {
 
 impl OutputRenderer for RunRenderer {
     fn render(&mut self, snapshot: &SessionSnapshot) {
-        if self.every.is_some_and(|e| self.last.elapsed() >= e) {
-            self.last = Instant::now();
+        if let Some(t) = &mut self.status {
+            if !t.try_fire(Instant::now()) {
+                return;
+            }
             eprintln!("{}", status_line(snapshot));
         }
     }

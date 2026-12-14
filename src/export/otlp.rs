@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 
 use crate::export::{points, Kind, Point};
 use crate::session::state::{SessionSnapshot, SnapshotReceiver};
+use crate::util::Throttle;
 
 pub struct OtlpConfig {
     pub endpoint: String,
@@ -103,11 +104,11 @@ pub fn spawn(cfg: OtlpConfig, mut rx: SnapshotReceiver) -> Result<tokio::task::J
         .unwrap_or_default()
         .as_nanos();
     Ok(tokio::spawn(async move {
-        let mut last_push: Option<Instant> = None;
-        let mut last_warn: Option<Instant> = None;
+        let mut push = Throttle::new(cfg.min_interval);
+        let mut warn_failure = Throttle::new(Duration::from_secs(60));
         loop {
             let ended = rx.changed().await.is_err();
-            if !ended && last_push.is_some_and(|t| t.elapsed() < cfg.min_interval) {
+            if !ended && !push.ready(Instant::now()) {
                 continue;
             }
             let snap = rx.borrow().clone();
@@ -119,13 +120,12 @@ pub fn spawn(cfg: OtlpConfig, mut rx: SnapshotReceiver) -> Result<tokio::task::J
                 match req.send().await.and_then(|r| r.error_for_status()) {
                     Ok(_) => debug!("OTLP push ok"),
                     Err(e) => {
-                        if last_warn.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                        if warn_failure.try_fire(Instant::now()) {
                             warn!("OTLP push to {url} failed: {e}");
-                            last_warn = Some(Instant::now());
                         }
                     }
                 }
-                last_push = Some(Instant::now());
+                push.fire(Instant::now());
             }
             if ended {
                 break;

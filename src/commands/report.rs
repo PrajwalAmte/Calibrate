@@ -68,6 +68,12 @@ pub async fn run_compare(args: CompareArgs) -> Result<()> {
     if let Some(limit) = args.fail_on_regression {
         // A gate that cannot measure must not pass.
         let Some(gate) = &comparison.gate else {
+            if let Some(why) = &comparison.gate_skipped {
+                bail!(
+                    "--fail-on-regression cannot judge this comparison: {why}; record the \
+                     baseline on the same GPU type and count"
+                );
+            }
             bail!(
                 "--fail-on-regression needs throughput or comparable MFU in both runs; record \
                  them with `calibrate run`"
