@@ -34,7 +34,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: calibrate
-          image: ghcr.io/prajwalamte/calibrate:0.3.1
+          image: ghcr.io/prajwalamte/calibrate:0.3.2
           args:
             - watch
             - --gpus=all

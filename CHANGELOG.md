@@ -3,7 +3,7 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
-## [Unreleased]
+## [0.3.2]
 
 ### Fixed
 
