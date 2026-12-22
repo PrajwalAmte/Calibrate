@@ -47,7 +47,7 @@ __all__ = [
     "socket_path",
     "PROTOCOL_VERSION",
 ]
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 PROTOCOL_VERSION = 1
 

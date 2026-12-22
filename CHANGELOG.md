@@ -3,7 +3,11 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
-## [Unreleased]
+## [0.3.1]
+
+Fixes wrong or misleading findings, mostly for checkpointing, evaluation,
+mixture-of-experts models, offloading and multi-GPU Trainer runs. The JSON
+schemas only gain fields and two `bottleneck` values.
 
 ### Changed
 
@@ -12,7 +16,6 @@ versioned separately (see `docs/json-schema.md`).
   (and the GitHub Action) fails with a clear message instead of passing or
   failing on numbers from different hardware. The JSON output adds
   `gate_skipped` with the reason.
-
 - Declared FLOPs above the GPUs' peak are ignored with a warning, and MFU comes
   from GPU counters. They used to be capped and shown as a measured 100 %.
 - Without the hook, the input pipeline is called the *likely* bottleneck and no
