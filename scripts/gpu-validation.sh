@@ -13,7 +13,7 @@
 # Requirements: NVIDIA driver, PyTorch with CUDA, python3. DCGM optional.
 #
 #   ./scripts/gpu-validation.sh                 # uses target/release/calibrate
-#   ./scripts/gpu-validation.sh --bin ./calibrate --steps 400
+#   ./scripts/gpu-validation.sh --bin ./calibrate --duration 120
 #
 # Pass criteria (printed at the end):
 #   * |tensor-active − measured| ≤ 10 ppt     (when GPM or DCGM is available)

@@ -224,12 +224,20 @@ class InstrumentTest(unittest.TestCase):
         self.train(model)
         steps = self.steps()
         self.assertEqual([s["step"] for s in steps], [1, 2, 3])
-        n = sum(p.numel() for p in model.parameters())
+        # Regression: the embedding table, which is only looked up, was counted.
+        n = sum(p.numel() for p in (*model.attn.parameters(), *model.head.parameters()))
         for s in steps:
             self.assertEqual((s["tokens"], s["samples"]), (10, 2))
             self.assertEqual(s["flops"], 6.0 * n * 10)
         self.assertNotIn("data_s", steps[0])
         self.assertIn("data_s", steps[1])
+
+    def test_a_tied_embedding_is_counted_once(self):
+        model = TinyLM()
+        model.head.weight = model.embed.weight
+        self.train(model)
+        n = sum(p.numel() for p in model.parameters())
+        self.assertEqual(self.steps()[0]["flops"], 6.0 * n * 10)
 
     def test_gradient_accumulation_is_one_step(self):
         self.train(TinyLM(), steps=2, accumulate=3)

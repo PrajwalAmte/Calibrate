@@ -3,6 +3,19 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
+## [Unreleased]
+
+### Fixed
+
+- Measured MFU was too high for models whose embedding table is not also their
+  output layer, because the table was counted as if it were multiplied. Checked
+  against PyTorch's own FLOP counter: 2.05x too high for a MiniLM-shaped
+  classifier, 1.27x for a BERT-base-shaped one. Models with tied weights, such
+  as GPT-2, change by about 1 % or less. MFU recorded with earlier versions is
+  not comparable for the affected models.
+- `examples/train_with_hook.py`, the reference for `scripts/gpu-validation.sh`,
+  made the same mistake and left out attention.
+
 ## [0.3.1]
 
 Fixes wrong or misleading findings, mostly for checkpointing, evaluation,

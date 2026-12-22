@@ -272,5 +272,46 @@ class GlobalStartTest(unittest.TestCase):
         self.assertEqual(h.flops_per_token, 6 * 110)
 
 
+class EmbeddingTest(unittest.TestCase):
+    """Embedding tables are looked up, not multiplied."""
+
+    def setUp(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        self.nn = torch.nn
+        self.addCleanup(calibrate_hook.stop)
+
+    def flops(self, model):
+        calibrate_hook.stop()
+        return calibrate_hook.start(
+            model=model, hook_dir=tempfile.mkdtemp(), sync="none"
+        ).flops_per_token
+
+    def test_lookup_tables_are_left_out(self):
+        nn = self.nn
+        head = nn.Linear(4, 2)  # 10 params
+        scaled = type("ScaledWordEmbedding", (nn.Embedding,), {})
+        for table in (nn.Embedding(100, 4), nn.EmbeddingBag(100, 4), scaled(100, 4)):
+            self.assertEqual(self.flops(nn.Sequential(table, head)), 6 * 10)
+
+    def test_a_table_shared_by_two_embeddings_is_left_out(self):
+        nn = self.nn
+        a, b = nn.Embedding(100, 4), nn.Embedding(100, 4)
+        b.weight = a.weight
+        self.assertEqual(self.flops(nn.ModuleList([a, b, nn.Linear(4, 2)])), 6 * 10)
+
+    def test_a_tied_output_layer_is_counted_once(self):
+        nn = self.nn
+        table, head = nn.Embedding(100, 4), nn.Linear(4, 100, bias=False)
+        head.weight = table.weight
+        for order in ([table, head], [head, table]):
+            self.assertEqual(self.flops(nn.ModuleList(order)), 6 * 400)
+
+    def test_nothing_is_declared_for_a_model_of_only_tables(self):
+        self.assertIsNone(self.flops(self.nn.Embedding(100, 4)))
+
+
 if __name__ == "__main__":
     unittest.main()

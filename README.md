@@ -136,7 +136,7 @@ status line each minute and a summary at the end.
 |---|---|
 | Step time and data wait | from `optimizer.step()` and the model's forward calls |
 | Tokens | non-padding positions of `attention_mask`, else every input position |
-| MFU | `6N` per token (`4N` for LoRA) for dense transformers on a GPU |
+| MFU | `6N` per token (`4N` for LoRA) for dense transformers on a GPU; `N` leaves out embedding tables that are only looked up |
 
 Where it cannot be sure, it does not guess: for other architectures and
 mixture-of-experts models you still get step times, and MFU comes from GPU

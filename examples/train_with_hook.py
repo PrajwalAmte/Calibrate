@@ -51,8 +51,14 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
     loss_fn = torch.nn.CrossEntropyLoss()
 
-    hook = calibrate_hook.start(model=model, sync=args.sync)
     n_params = sum(p.numel() for p in model.parameters())
+    # This run is the reference for scripts/gpu-validation.sh, so include
+    # attention, which start(model=...) cannot derive for a model without a
+    # Hugging Face config. The embedding is only looked up: no FLOPs.
+    flops_per_token = calibrate_hook.transformer_flops_per_token(
+        n_params - model[0].weight.numel(), args.layers, args.dim, args.seq
+    )
+    hook = calibrate_hook.start(flops_per_token=flops_per_token, sync=args.sync)
     print(f"pid={os.getpid()} device={device} params={n_params/1e6:.1f}M "
           f"socket={hook.socket_path}", flush=True)
 

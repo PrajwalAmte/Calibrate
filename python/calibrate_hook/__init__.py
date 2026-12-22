@@ -67,6 +67,9 @@ def transformer_flops_per_token(
     frozen weights get no weight-gradient matmul, so the parameter term is
     ``4N``. Activation recomputation is *not* counted — that is what makes
     this MFU rather than HFU.
+
+    ``n_params`` is the parameters that are multiplied: leave out an embedding
+    table unless it is also the output layer.
     """
     if mode not in ("full", "lora"):
         raise ValueError("mode must be 'full' or 'lora'")
@@ -101,23 +104,50 @@ def is_mixture_of_experts(model: Any) -> bool:
     )
 
 
+def _numel(p: Any) -> int:
+    n = int(p.numel())
+    # bitsandbytes packs two 4-bit weights into each stored byte.
+    return n * 2 if type(p).__name__ == "Params4bit" else n
+
+
 def _param_counts(model: Any) -> "tuple[int, int]":
     """``(total, trainable)`` logical parameters."""
     total = trainable = 0
     for p in model.parameters():
-        n = int(p.numel())
-        # bitsandbytes packs two 4-bit weights into each stored byte.
-        if type(p).__name__ == "Params4bit":
-            n *= 2
+        n = _numel(p)
         total += n
         if getattr(p, "requires_grad", True):
             trainable += n
     return total, trainable
 
 
+def _multiplied_params(model: Any) -> int:
+    """The ``N`` of ``6N``: parameters that take part in matrix multiplications.
+
+    An embedding table is only looked up, which costs no FLOPs, so it is left
+    out unless another layer shares it (a tied output layer multiplies by it).
+    """
+    total = _param_counts(model)[0]
+    torch = __import__("sys").modules.get("torch")
+    if torch is None:
+        return total
+    lookups = (torch.nn.Embedding, torch.nn.EmbeddingBag)
+    tables: dict = {}
+    multiplied = set()
+    for m in model.modules():
+        for p in getattr(m, "_parameters", {}).values():
+            if p is None:
+                continue
+            if isinstance(m, lookups):
+                tables[id(p)] = _numel(p)
+            else:
+                multiplied.add(id(p))
+    return total - sum(n for key, n in tables.items() if key not in multiplied)
+
+
 def _count_params(model: Any) -> Optional[int]:
     try:
-        return _param_counts(model)[0]
+        return _multiplied_params(model)
     except Exception:
         return None
 
@@ -388,7 +418,8 @@ def start(
 ) -> Hook:
     """Create (once per process) and return the global hook.
 
-    Pass ``model`` to derive FLOPs per token from its parameter count (and,
+    Pass ``model`` to derive FLOPs per token from its parameter count, without
+    embedding tables that are only looked up (and,
     for Hugging Face models, its layer count and width when ``seq_len`` is
     given), or pass ``flops_per_token`` explicitly. Without either, step
     timings are still reported but MFU falls back to hardware counters. The

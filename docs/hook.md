@@ -45,6 +45,12 @@ compare across configurations because padding cannot inflate it.
 Face models — `config.num_hidden_layers`/`hidden_size`. Pass
 `flops_per_token=` (or `flops=` per step) to override.
 
+`N` leaves out embedding tables, because looking up a row costs no FLOPs. A
+table that is also the output layer (tied weights) is counted once. Tying is
+recognised when both layers hold the same parameter. If your `forward` instead
+multiplies by `embedding.weight` directly, that work is not seen and MFU reads
+too low: pass `flops_per_token=`.
+
 **Mixture-of-experts models** do work with only a few of their parameters per
 token, so nothing is derived from their size: `start(model=...)` warns, and MFU
 comes from GPU counters unless you declare it from the *active* parameters:

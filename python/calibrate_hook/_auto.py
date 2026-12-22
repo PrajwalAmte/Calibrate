@@ -161,6 +161,7 @@ class ModelInfo:
         base = _unwrap(model)
         self.name = type(base).__name__
         self.params, trainable = calibrate_hook._param_counts(base)
+        self.multiplied = calibrate_hook._multiplied_params(base)
         self.mode = "lora" if trainable < 0.5 * self.params else "full"
         first = next(iter(base.parameters()), None)
         self.device = str(first.device) if first is not None else "cpu"
@@ -182,10 +183,10 @@ class ModelInfo:
             self.no_flops_reason = "not recognised as a transformer"
 
     def flops(self, tokens: Optional[int], seq_len: int) -> Optional[float]:
-        if self.no_flops_reason or not tokens or not self.params:
+        if self.no_flops_reason or not tokens or not self.multiplied:
             return None
         per_token = calibrate_hook.transformer_flops_per_token(
-            self.params, self.layers, self.hidden, seq_len, mode=self.mode
+            self.multiplied, self.layers, self.hidden, seq_len, mode=self.mode
         )
         return per_token * tokens
 
@@ -419,6 +420,10 @@ class Instrument:
                      f"({self.info.no_flops_reason})")
             else:
                 _say(f"measuring {what} ({self.info.mode} training) on {self.info.device}")
+                lookup = self.info.params - self.info.multiplied
+                if lookup:
+                    _say(f"{lookup / 1e6:.1f}M of them are embedding tables that are only "
+                         "looked up: not counted as FLOPs")
             return batch
 
         if self._optimizer_steps >= _DISCOVERY_STEPS:
