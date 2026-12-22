@@ -27,6 +27,12 @@ def hf_callback(model: Any = None, mode: str = "full", seq_len: int = 0, sync: s
         def on_train_begin(self, args, state, control, model=None, **kw):
             self._hook = start(model=model, mode=mode, seq_len=seq_len, sync=sync,
                                framework="transformers")
+            # Not zero when resuming from a checkpoint.
+            self._tokens_seen = self._total_tokens(state)
+
+        @staticmethod
+        def _total_tokens(state) -> int:
+            return int(getattr(state, "num_input_tokens_seen", 0) or 0)
 
         def on_step_begin(self, args, state, control, **kw):
             if self._hook:
@@ -35,10 +41,12 @@ def hf_callback(model: Any = None, mode: str = "full", seq_len: int = 0, sync: s
         def on_step_end(self, args, state, control, **kw):
             if not self._hook:
                 return
-            seen = int(getattr(state, "num_input_tokens_seen", 0) or 0)
-            tokens = seen - self._tokens_seen if seen else None
+            seen = self._total_tokens(state)
+            # The Trainer sums over all processes, and each reports its share.
+            processes = max(1, getattr(args, "world_size", 1) or 1)
+            tokens = round((seen - self._tokens_seen) / processes)
             self._tokens_seen = seen
-            self._hook.step_end(tokens=tokens if tokens and tokens > 0 else None)
+            self._hook.step_end(tokens=tokens if tokens > 0 else None)
 
         def on_evaluate(self, args, state, control, **kw):
             if self._hook:

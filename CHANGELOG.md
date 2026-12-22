@@ -39,6 +39,9 @@ versioned separately (see `docs/json-schema.md`).
 - `calibrate_hook.start(model=...)` counted every expert of a mixture-of-experts
   model, about 10× the real work for a 35B model with 3B active. It now warns and
   derives nothing. `calibrate run` also recognises more of these models.
+- With several GPUs, the Trainer callback reported the tokens of all processes
+  from each one, multiplying throughput and MFU by their number. After resuming
+  from a checkpoint, its first step claimed all earlier tokens.
 - A GPU over 60 % busy was never reported as limited by memory bandwidth.
 - `compare` printed "better" or "worse" next to figures it said were not judged
   because the GPUs differ. Cost per token is still judged.
