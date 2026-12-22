@@ -334,6 +334,7 @@ mod tests {
             t_end_ms: 2,
             step_s: 0.5,
             data_s: None,
+            checkpoint_s: None,
             compute_s: None,
             optimizer_s: None,
             tokens: None,

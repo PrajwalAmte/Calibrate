@@ -52,6 +52,7 @@ One `{"event":"snapshot", ...}` per sample tick, then one
               "vram_growing": false } ],
   "cpu_pct": 412.0,                  // process tree, % of one core
   "steps": null,                     // StepStats when the hook is active
+  "wall_clock": null,                // with the hook: { observed_secs, in_steps_pct, checkpoint_pct, other_pct }
   "hook_peers": 0,
   "cost": { "cost_per_hour": 23.92, "waste_ratio": 0.08, "waste_per_hour": 1.91,
             "spent_usd": 0.25, "wasted_usd": 0.02, "is_lower_bound": false },

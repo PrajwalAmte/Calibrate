@@ -43,8 +43,32 @@ compare across configurations because padding cannot inflate it.
 `start(model=...)` derives FLOPs per token as `6N + 12·L·H·S` (PaLM appendix B;
 `4N` for `mode="lora"`), using the model's parameter count and — for Hugging
 Face models — `config.num_hidden_layers`/`hidden_size`. Pass
-`flops_per_token=` (or `flops=` per step) to override, e.g. for MoE models where
-only active parameters count.
+`flops_per_token=` (or `flops=` per step) to override.
+
+**Mixture-of-experts models** do work with only a few of their parameters per
+token, so nothing is derived from their size: `start(model=...)` warns, and MFU
+comes from GPU counters unless you declare it from the *active* parameters:
+
+```python
+flops = calibrate_hook.transformer_flops_per_token(3e9, layers, hidden, seq_len)
+hook = calibrate_hook.start(flops_per_token=flops)
+```
+
+If declared FLOPs exceed what the GPUs can do, calibrate ignores them and says
+so, instead of showing 100 %.
+
+### Checkpoints and evaluation
+
+Time between two steps counts as waiting for data. Wrap checkpoints so they are
+reported as such, and call `reset_gap()` after an evaluation:
+
+```python
+with hook.checkpoint():
+    torch.save(model.state_dict(), path)
+
+evaluate(model)
+hook.reset_gap()
+```
 
 ## Hugging Face Trainer / Lightning
 
@@ -57,7 +81,8 @@ Trainer(..., callbacks=[hf_callback(seq_len=2048)],
 L.Trainer(callbacks=[lightning_callback(tokens_fn=lambda b: int(b["attention_mask"].sum()))])
 ```
 
-With gradient accumulation the HF callback reports optimizer steps, so data
+Evaluation and checkpointing are not counted as data wait. With gradient
+accumulation the HF callback reports optimizer steps, so data
 loading between micro-batches is counted as compute.
 
 ## Automatic instrumentation
@@ -76,13 +101,17 @@ loading between micro-batches is counted as compute.
 
 Gradient accumulation counts as one step. Forwards under `torch.no_grad()`
 (evaluation, generation) are ignored, and the time around them is not counted
-as data wait. Nothing is attached to your model object, so saved checkpoints
+as data wait. Neither is time in `torch.save` or safetensors' `save_file`
+between steps, which is reported as checkpointing. Both appear as time
+[outside training steps](metrics.md#wall-clock-time). Nothing is attached to your model object, so saved checkpoints
 do not depend on calibrate. `--sync phases` adds the compute/optimizer split.
 
 Check the first lines it prints: they name the model it found and how tokens
 are counted. Limits:
 
 * Labels masked with `-100` but not in `attention_mask` count as real tokens.
+* When only rank 0 saves a checkpoint, the other ranks' wait for it is not
+  recognised as checkpointing.
 * Encoder-decoder models count encoder tokens only.
 * Training that never calls an optimizer through `torch.optim` (for example
   hand-written updates) is not detected.
@@ -131,8 +160,9 @@ Newline-delimited JSON over a Unix stream socket, server → client only.
 
 | Field | Meaning |
 |---|---|
-| `step_s` | wall time from the previous step's end to this step's end (includes data wait) |
+| `step_s` | wall time from the previous step's end to this step's end (includes data wait, not checkpointing or evaluation) |
 | `data_s` | gap between the previous step's end and this step's start |
+| `checkpoint_s` | time spent saving a checkpoint before this step; not part of `step_s` or `data_s` |
 | `compute_s`, `optimizer_s` | phase times (only with `sync="phases"`) |
 | `flops` | model FLOPs performed in this step |
 

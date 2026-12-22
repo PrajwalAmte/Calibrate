@@ -15,6 +15,7 @@ def hf_callback(model: Any = None, mode: str = "full", seq_len: int = 0, sync: s
     ``TrainingArguments(include_num_input_tokens_seen=True)``) so FLOPs and
     MFU can be computed. With gradient accumulation a "step" is an optimizer
     step, so data wait between micro-batches is counted as compute.
+    Evaluation and checkpointing between steps are not counted as data wait.
     """
     from transformers import TrainerCallback  # noqa: PLC0415
 
@@ -38,6 +39,14 @@ def hf_callback(model: Any = None, mode: str = "full", seq_len: int = 0, sync: s
             tokens = seen - self._tokens_seen if seen else None
             self._tokens_seen = seen
             self._hook.step_end(tokens=tokens if tokens and tokens > 0 else None)
+
+        def on_evaluate(self, args, state, control, **kw):
+            if self._hook:
+                self._hook.reset_gap()
+
+        def on_save(self, args, state, control, **kw):
+            if self._hook:
+                self._hook.reset_gap()
 
     return CalibrateCallback()
 
@@ -75,5 +84,14 @@ def lightning_callback(
                     except Exception:
                         tokens = None
                 self._hook.step_end(tokens=tokens)
+
+        # Neither of these is waiting for data.
+        def on_validation_end(self, trainer, pl_module):
+            if self._hook:
+                self._hook.reset_gap()
+
+        def on_save_checkpoint(self, trainer, pl_module, checkpoint):
+            if self._hook:
+                self._hook.reset_gap()
 
     return CalibrateLightningCallback()

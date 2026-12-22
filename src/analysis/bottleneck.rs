@@ -23,12 +23,18 @@ pub enum Bottleneck {
     HardwareSlowdown,
     /// GPUs of one job are unevenly loaded (straggler rank / device).
     GpuImbalance,
+    /// Much of the session is spent between training steps: evaluation,
+    /// generation, checkpointing.
+    TimeOutsideSteps,
     /// The GPU waits on the input pipeline.
     DataLoader,
     /// GPU and CPU both idle: host sync, logging, checkpointing, collectives.
     SyncStall,
     /// Memory bandwidth bound with little compute.
     MemoryBound,
+    /// Batches arrive on time but the GPU is mostly idle within each step:
+    /// offloaded weights, work on the CPU, or steps too small to fill it.
+    IdleInSteps,
     /// The optimizer step takes a large share of each step.
     OptimizerHeavy,
     /// Clock well below boost with no throttle reason reported.
@@ -59,6 +65,10 @@ pub struct DetectInput<'a> {
     /// Mean GPU busy fraction (percent).
     pub busy_pct: Option<f32>,
     pub steps_erratic: bool,
+    /// Counters show memory bandwidth in heavy use and idle tensor cores.
+    pub memory_bound: bool,
+    /// Share of wall-clock time outside training steps (percent), if known.
+    pub outside_steps_pct: Option<f64>,
     /// Spread of mean busy % across GPUs (multi-GPU jobs).
     pub gpu_divergence_ppt: Option<f32>,
     pub target_mfu: f32,
@@ -93,6 +103,15 @@ impl BottleneckDetector {
         }
 
         let b = i.breakdown;
+        // Data wait is a share of step time; put both on the same clock.
+        let in_steps = 1.0 - i.outside_steps_pct.unwrap_or(0.0) / 100.0;
+        let data_wait_of_wall = f64::from(b.data_wait_pct) * in_steps;
+        if i.outside_steps_pct
+            .is_some_and(|p| p > 20.0 && p > data_wait_of_wall)
+        {
+            return Bottleneck::TimeOutsideSteps;
+        }
+        let measured = b.source == BreakdownSource::Instrumented;
         if b.source != BreakdownSource::Unavailable {
             if b.data_wait_pct > 15.0 {
                 return Bottleneck::DataLoader;
@@ -100,8 +119,11 @@ impl BottleneckDetector {
             if b.sync_stall_pct > 10.0 {
                 return Bottleneck::SyncStall;
             }
-            if b.memory_bound_pct > 15.0 {
+            if b.memory_bound_pct > 15.0 || i.memory_bound {
                 return Bottleneck::MemoryBound;
+            }
+            if measured && i.busy_pct.is_some_and(|p| p < 50.0) {
+                return Bottleneck::IdleInSteps;
             }
             if b.optimizer_pct > 20.0 {
                 return Bottleneck::OptimizerHeavy;
@@ -146,6 +168,7 @@ mod tests {
             achieved_tflops: None,
             peak_tflops: None,
             confidence: Confidence::High,
+            rejected_declared_pct: None,
         }
     }
 
@@ -173,6 +196,8 @@ mod tests {
             clock_pct_of_boost: Some(100.0),
             busy_pct: Some(90.0),
             steps_erratic: false,
+            memory_bound: false,
+            outside_steps_pct: None,
             gpu_divergence_ppt: None,
             target_mfu: 45.0,
             samples: 30,
@@ -241,6 +266,35 @@ mod tests {
             BottleneckDetector::detect(&input(&m, &b)),
             Bottleneck::MemoryBound
         );
+    }
+
+    #[test]
+    fn hooked_jobs_can_be_memory_bound_or_idle_within_steps() {
+        let m = mfu(12.0, false);
+        let mut b = bd(1.0, 0.0, 0.0);
+        b.source = BreakdownSource::Instrumented;
+        let mut i = input(&m, &b);
+        i.memory_bound = true;
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::MemoryBound);
+        i.memory_bound = false;
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::BelowTargetMfu);
+        i.busy_pct = Some(8.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::IdleInSteps);
+    }
+
+    #[test]
+    fn time_outside_steps_is_weighed_against_data_wait() {
+        let m = mfu(50.0, false);
+        let mut b = bd(30.0, 0.0, 0.0);
+        b.source = BreakdownSource::Instrumented;
+        let mut i = input(&m, &b);
+        i.outside_steps_pct = Some(80.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::TimeOutsideSteps);
+        // 30 % of the 78 % spent in steps is more than the 22 % outside.
+        i.outside_steps_pct = Some(22.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::DataLoader);
+        i.outside_steps_pct = Some(5.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::DataLoader);
     }
 
     #[test]

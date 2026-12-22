@@ -302,15 +302,24 @@ fn render_breakdown(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
                 "  Needs GPU activity and process CPU data (not available in this mode).",
             )],
         ),
-        BreakdownSource::Instrumented => (
-            " Time Breakdown — measured by the training hook ".to_string(),
-            vec![
+        BreakdownSource::Instrumented => {
+            let mut lines = vec![
                 bar("Forward/backward ", b.compute_pct, Color::Green),
                 bar("Waiting for data ", b.data_wait_pct, Color::Yellow),
                 bar("Optimizer step   ", b.optimizer_pct, Color::LightBlue),
                 bar("Other            ", b.other_pct, Color::DarkGray),
-            ],
-        ),
+            ];
+            if let Some(w) = &snap.wall_clock {
+                lines.push(Line::from(format!(
+                    "  Steps cover {:.0}% of wall-clock time (checkpoints {:.0}%, other {:.0}%)",
+                    w.in_steps_pct, w.checkpoint_pct, w.other_pct
+                )));
+            }
+            (
+                " Time Breakdown — measured by the training hook ".to_string(),
+                lines,
+            )
+        }
         BreakdownSource::Heuristic => (
             " Time Breakdown — inferred from sampling (approximate) ".to_string(),
             vec![
@@ -384,10 +393,13 @@ fn render_hardware(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
     let vram = first
         .map(|g| {
             format!(
-                "  VRAM {} / {} (peak {})",
+                "  VRAM {} / {} (peak {}){}",
                 fmt_opt(g.vram_used_mib, fmt_mib),
                 fmt_opt(g.vram_total_mib, fmt_mib),
-                fmt_opt(g.peak_vram_mib, fmt_mib)
+                fmt_opt(g.peak_vram_mib, fmt_mib),
+                g.dram_active_pct
+                    .map(|d| format!("  •  Memory bandwidth {d:.0}%"))
+                    .unwrap_or_default()
             )
         })
         .unwrap_or_default();
@@ -415,7 +427,7 @@ fn render_hardware(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
 
 fn render_per_gpu(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
     let mut lines = vec![Line::from(Span::styled(
-        "  GPU   busy    tensor   VRAM used    Temp   Power",
+        "  GPU   busy    tensor  mem b/w   VRAM used    Temp   Power",
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD),
@@ -423,10 +435,11 @@ fn render_per_gpu(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
     for g in &snap.gpus {
         lines.push(Line::from(Span::styled(
             format!(
-                "  {:<4} {:>6}  {:>7}  {:>10}  {:>6}  {:>6}{}",
+                "  {:<4} {:>6}  {:>7}  {:>7}  {:>10}  {:>6}  {:>6}{}",
                 g.index,
                 fmt_pct(g.sm_active_pct.or(g.util_pct)),
                 fmt_pct(g.tensor_active_pct),
+                fmt_pct(g.dram_active_pct),
                 fmt_opt(g.vram_used_mib, fmt_mib),
                 fmt_temp(g.temperature_c),
                 fmt_watts(g.power_w),

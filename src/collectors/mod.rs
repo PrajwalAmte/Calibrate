@@ -125,6 +125,9 @@ pub struct StepEvent {
     pub step_s: f64,
     #[serde(default)]
     pub data_s: Option<f64>,
+    /// Time spent saving a checkpoint before this step. Not part of `step_s`.
+    #[serde(default)]
+    pub checkpoint_s: Option<f64>,
     #[serde(default)]
     pub compute_s: Option<f64>,
     #[serde(default)]

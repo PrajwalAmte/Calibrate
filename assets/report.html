@@ -125,7 +125,10 @@ tile(mfuName, (s.mfu_upper_bound && known(s.mfu_pct) ? "≤ " : "") + pct(s.mfu_
 if (known(s.samples_per_sec)) tile("Samples per second", num(s.samples_per_sec), "median");
 if (known(s.tokens_per_sec)) tile("Tokens per second", num(s.tokens_per_sec), "median");
 if (known(s.step_ms)) tile("Step time", num(s.step_ms) + " ms", "median");
+if (known(s.in_steps_pct)) tile("Time in training steps", pct(s.in_steps_pct),
+  s.checkpoint_pct >= 1 ? pct(s.checkpoint_pct) + " saving checkpoints" : "of wall-clock time");
 tile("GPU busy", pct(s.gpu_busy_pct), "median");
+if (known(s.mem_bandwidth_pct)) tile("Memory bandwidth", pct(s.mem_bandwidth_pct), "about 80% is the practical maximum");
 if (known(s.peak_vram_gib)) tile("Peak GPU memory", num(s.peak_vram_gib) + " GiB",
   known(s.vram_total_gib) ? "of " + num(s.vram_total_gib) + " GiB per GPU" : "");
 if (known(s.spent_usd)) tile("Cost", usd(s.spent_usd), usd(s.wasted_usd) + " below target");
@@ -167,7 +170,7 @@ if (s.split) {
     legend.append(el("span", {}, key, value >= 9 ? name : text));
   }
   app.append(el("section", { class: "card" },
-    el("h2", {}, "Where the time went " + (s.split_measured ? "(measured)" : "(inferred from counters)")),
+    el("h2", {}, s.split_measured ? "Where step time went (measured)" : "GPU activity (inferred from counters)"),
     bar, legend));
 }
 

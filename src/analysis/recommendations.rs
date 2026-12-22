@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::analysis::bottleneck::Bottleneck;
 use crate::metrics::steps::StepStats;
+use crate::metrics::timeline::WallClock;
 
 /// Which device API the workload uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,8 +39,11 @@ pub struct RecContext<'a> {
     pub framework: Option<&'a str>,
     pub mfu_pct: Option<f32>,
     pub data_wait_pct: f32,
+    /// The time split was timed by the hook, not inferred from counters.
+    pub split_measured: bool,
     pub target_mfu: f32,
     pub hook_active: bool,
+    pub wall_clock: Option<&'a WallClock>,
     pub steps: Option<&'a StepStats>,
 }
 
@@ -170,6 +174,63 @@ impl RecommendationEngine {
                  and interconnect topology (`nvidia-smi topo -m`); pin ranks to the right \
                  NUMA node and NIC."
                     .into(),
+                None,
+            ),
+            Bottleneck::TimeOutsideSteps => {
+                let w = c.wall_clock;
+                let outside = w.map_or(0.0, WallClock::outside_steps_pct);
+                let checkpoint = w.map_or(0.0, |w| w.checkpoint_pct);
+                let mut action = format!(
+                    "Training steps cover only {:.0}% of wall-clock time, and MFU describes \
+                     only that part.",
+                    100.0 - outside
+                );
+                if checkpoint >= 1.0 {
+                    action.push_str(&format!(
+                        " Saving checkpoints takes {checkpoint:.0}%: save less often, to faster \
+                         storage, or in the background."
+                    ));
+                }
+                if outside - checkpoint >= 1.0 {
+                    action.push_str(&format!(
+                        " Other work between steps takes {:.0}%, such as evaluation or logging: \
+                         run it less often or on fewer batches. If the job generates samples \
+                         between updates (reinforcement learning), speed up generation first.",
+                        outside - checkpoint
+                    ));
+                }
+                (
+                    format!("{outside:.0}% of the time is spent outside training steps"),
+                    action,
+                    None,
+                )
+            }
+            Bottleneck::IdleInSteps => (
+                "GPU is mostly idle within each step".into(),
+                "Batches arrive on time, so the input pipeline is not the cause. Check for \
+                 weights, activations or optimizer state offloaded to CPU memory or disk: \
+                 offloading makes a model fit, but each step then waits for the transfers. Use \
+                 less offloading, a smaller or quantised model, or a GPU with more memory. If \
+                 nothing is offloaded, look for work done on the CPU within the step, or steps \
+                 too small to fill the GPU (raise the batch size)."
+                    .into(),
+                None,
+            ),
+            // Without the hook this is a guess: offloading looks the same.
+            Bottleneck::DataLoader if !c.split_measured => (
+                "Input pipeline is the likely bottleneck".into(),
+                format!(
+                    "The GPU is idle while the CPU is busy ~{data_wait_pct:.0}% of the time, \
+                     which usually means it is waiting for batches. {} If weights or optimizer \
+                     state are offloaded to CPU memory or disk, that is the more likely cause, \
+                     and faster data loading will not help.{hook_hint}",
+                    if pytorch {
+                        "Use `DataLoader(num_workers=N, pin_memory=True, \
+                         persistent_workers=True, prefetch_factor=4)` and pre-tokenise the dataset."
+                    } else {
+                        "Load and tokenise batches in parallel ahead of time."
+                    }
+                ),
                 None,
             ),
             Bottleneck::DataLoader => (
@@ -304,8 +365,10 @@ mod tests {
             framework: None,
             mfu_pct: Some(30.0),
             data_wait_pct: 25.0,
+            split_measured: true,
             target_mfu: 45.0,
             hook_active: false,
+            wall_clock: None,
             steps: None,
         }
     }
@@ -332,7 +395,7 @@ mod tests {
         }
     }
 
-    const ALL: [Bottleneck; 16] = [
+    const ALL: [Bottleneck; 18] = [
         Bottleneck::WarmingUp,
         Bottleneck::NoGpuMetrics,
         Bottleneck::NoGpuActivity,
@@ -340,9 +403,11 @@ mod tests {
         Bottleneck::PowerCapped,
         Bottleneck::HardwareSlowdown,
         Bottleneck::GpuImbalance,
+        Bottleneck::TimeOutsideSteps,
         Bottleneck::DataLoader,
         Bottleneck::SyncStall,
         Bottleneck::MemoryBound,
+        Bottleneck::IdleInSteps,
         Bottleneck::OptimizerHeavy,
         Bottleneck::ClockUnderspeed,
         Bottleneck::ErraticSteps,
@@ -357,6 +422,41 @@ mod tests {
         let r = rec(Bottleneck::DataLoader, Accelerator::Cuda);
         assert!((r.expected_mfu_gain_ppt.unwrap() - 10.0).abs() < 0.01);
         assert!(r.action.contains("num_workers"));
+    }
+
+    #[test]
+    fn an_inferred_data_wait_promises_nothing_and_mentions_offloading() {
+        // Regression: an offloaded model was told its DataLoader was the
+        // bottleneck and that fixing it would add 57 points of MFU.
+        let mut c = ctx(Accelerator::Cuda);
+        c.split_measured = false;
+        let r = RecommendationEngine::recommend(Bottleneck::DataLoader, &c);
+        assert_eq!(r.expected_mfu_gain_ppt, None);
+        assert!(r.title.contains("likely"));
+        assert!(r.action.contains("offloaded") && r.action.contains("num_workers"));
+    }
+
+    #[test]
+    fn time_outside_steps_names_only_what_was_seen() {
+        let advice = |checkpoint_pct, other_pct| {
+            let w = WallClock {
+                observed_secs: 600.0,
+                in_steps_pct: 100.0 - checkpoint_pct - other_pct,
+                checkpoint_pct,
+                other_pct,
+            };
+            let mut c = ctx(Accelerator::Cuda);
+            c.wall_clock = Some(&w);
+            RecommendationEngine::recommend(Bottleneck::TimeOutsideSteps, &c).action
+        };
+        let a = advice(40.0, 0.0);
+        assert!(a.contains("cover only 60%") && a.contains("checkpoints takes 40%"));
+        assert!(!a.contains("evaluation"), "{a}");
+        let a = advice(0.0, 80.0);
+        assert!(
+            a.contains("evaluation") && !a.contains("checkpoints takes"),
+            "{a}"
+        );
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub struct Comparison {
 
 /// Changes smaller than this are reported as "same": GPU timings are noisy.
 const NOISE_PCT: f64 = 2.0;
+const COST_METRIC: &str = "Cost per 1M tokens";
 
 fn row(
     metric: &'static str,
@@ -94,7 +95,7 @@ pub fn compare(a: &Summary, b: &Summary) -> Comparison {
     let same_hardware = a.gpu_name == b.gpu_name && a.gpu_count == b.gpu_count;
     if !same_hardware {
         notes.push(format!(
-            "Different hardware: {} x{} vs {} x{}. Throughput is shown but not judged.",
+            "Different hardware: {} x{} vs {} x{}. Performance figures are shown but not judged.",
             a.gpu_name, a.gpu_count, b.gpu_name, b.gpu_count
         ));
     }
@@ -140,6 +141,20 @@ pub fn compare(a: &Summary, b: &Summary) -> Comparison {
         ),
         row("Data wait", "%", Better::Lower, wait(a), wait(b)),
         row(
+            "Time in steps",
+            "%",
+            Better::Higher,
+            a.in_steps_pct,
+            b.in_steps_pct,
+        ),
+        row(
+            "Memory bandwidth",
+            "%",
+            Better::Neither,
+            a.mem_bandwidth_pct,
+            b.mem_bandwidth_pct,
+        ),
+        row(
             "GPU busy",
             "%",
             Better::Neither,
@@ -154,7 +169,7 @@ pub fn compare(a: &Summary, b: &Summary) -> Comparison {
             b.peak_vram_gib,
         ),
         row(
-            "Cost per 1M tokens",
+            COST_METRIC,
             "USD",
             Better::Lower,
             usd_per_million_tokens(a),
@@ -163,6 +178,14 @@ pub fn compare(a: &Summary, b: &Summary) -> Comparison {
     ]
     .into_iter()
     .filter(|r| r.baseline.is_some() || r.current.is_some())
+    .map(|mut r| {
+        // Another GPU changes every performance figure by itself. Cost per
+        // token is the one that is meant to be compared across GPUs.
+        if !same_hardware && r.metric != COST_METRIC {
+            r.verdict = None;
+        }
+        r
+    })
     .collect();
 
     // Samples/s first: padding cannot inflate it.
@@ -287,6 +310,9 @@ mod tests {
             samples_per_sec: sps,
             step_ms: Some(100.0),
             gpu_busy_pct: Some(90.0),
+            mem_bandwidth_pct: None,
+            in_steps_pct: None,
+            checkpoint_pct: None,
             peak_vram_gib: Some(10.0),
             vram_total_gib: Some(24.0),
             split: None,
@@ -339,6 +365,12 @@ mod tests {
             .unwrap()
             .contains("different hardware"));
         assert!(c.notes.iter().any(|n| n.contains("not judged")));
+        // Regression: the note said "not judged" beside "+100.0%  better".
+        let verdict = |n| c.rows.iter().find(|r| r.metric == n).unwrap().verdict;
+        assert_eq!(verdict("Tokens/s"), None);
+        assert_eq!(verdict("Samples/s"), None);
+        assert_eq!(verdict(COST_METRIC), Some("better"), "cost is comparable");
+        assert!(!render_markdown(&c).contains("| Tokens/s | 1000 | 2000 | +100.0% | ✅"));
 
         let mut d = summary("instrumented", 30.0, Some(1000.0), Some(10.0));
         d.gpu_count = 2;
@@ -350,14 +382,14 @@ mod tests {
     fn small_changes_are_noise_and_markdown_is_safe() {
         let a = summary("instrumented", 30.0, Some(1000.0), None);
         let mut b = summary("instrumented", 30.5, Some(1010.0), None);
-        b.gpu_name = "x|<img> @someone".into();
         let c = compare(&a, &b);
         assert!(c
             .rows
             .iter()
             .filter(|r| r.metric == "Tokens/s" || r.metric == "MFU")
             .all(|r| r.verdict == Some("same")));
-        let md = render_markdown(&c);
+        b.gpu_name = "x|<img> @someone".into();
+        let md = render_markdown(&compare(&a, &b));
         assert!(!md.contains("<img>") && !md.contains("@someone"), "{md}");
     }
 }

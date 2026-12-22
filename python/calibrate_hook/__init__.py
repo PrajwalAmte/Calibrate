@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import threading
 import time
+import warnings
 from typing import Any, Callable, Iterator, Optional
 
 from ._server import HookServer, socket_path
@@ -41,6 +43,7 @@ __all__ = [
     "get",
     "stop",
     "transformer_flops_per_token",
+    "is_mixture_of_experts",
     "socket_path",
     "PROTOCOL_VERSION",
 ]
@@ -72,6 +75,30 @@ def transformer_flops_per_token(
     if mode == "lora":
         attn *= 4.0 / 6.0
     return per_param * float(n_params) + attn
+
+
+_EXPERT_COUNTS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
+# Case-sensitive, so that e.g. "HomoEncoder" does not match.
+_EXPERT_CLASS = re.compile(r"MoE|Moe|MOE|Expert")
+
+
+def is_mixture_of_experts(model: Any) -> bool:
+    """Whether only part of the model's parameters work on each token.
+
+    Then its parameter count says nothing about FLOPs. Looks at the config
+    (Hugging Face names, also nested ones) and at the names of the layers.
+    """
+    cfg = getattr(model, "config", None)
+    cfg = getattr(cfg, "text_config", None) or cfg
+    for c in (cfg, getattr(cfg, "ffn_config", None)):
+        for name in _EXPERT_COUNTS:
+            n = c.get(name) if isinstance(c, dict) else getattr(c, name, None)
+            if isinstance(n, int) and n > 1:
+                return True
+    modules = getattr(model, "modules", None)
+    return modules is not None and any(
+        _EXPERT_CLASS.search(type(m).__name__) for m in modules()
+    )
 
 
 def _param_counts(model: Any) -> "tuple[int, int]":
@@ -171,6 +198,7 @@ class Hook:
         self._last_end: Optional[float] = None
         self._begin: Optional[float] = None
         self._phases: dict = {}
+        self._checkpoint_s = 0.0
         self._lock = threading.Lock()
         self.rank = rank if rank is not None else _env_int("RANK", "LOCAL_RANK")
         self.world_size = (
@@ -204,6 +232,27 @@ class Hook:
         """Record an already-measured phase (reported with ``sync="phases"``)."""
         self._phases[name] = self._phases.get(name, 0.0) + max(0.0, seconds)
 
+    def add_checkpoint(self, seconds: float) -> None:
+        """Record time already spent saving a checkpoint since the last step.
+        It counts neither as data wait nor as step time."""
+        self._checkpoint_s += max(0.0, seconds)
+
+    @contextlib.contextmanager
+    def checkpoint(self) -> Iterator[None]:
+        """Time a checkpoint saved between steps::
+
+            with hook.checkpoint():
+                torch.save(model.state_dict(), path)
+        """
+        t0 = self._clock()
+        try:
+            yield
+        finally:
+            try:
+                self.add_checkpoint(self._clock() - t0)
+            except Exception:
+                pass
+
     def reset_gap(self) -> None:
         """Do not count the time since the last step as data wait (evaluation,
         checkpointing)."""
@@ -221,9 +270,14 @@ class Hook:
                 _synchronize()
             end = self._clock()
             begin = self._begin if self._begin is not None else end
-            # Data wait = gap between the previous step's end and this begin.
-            data_s = (begin - self._last_end) if self._last_end is not None else None
-            start = self._last_end if self._last_end is not None else begin
+            checkpoint_s, self._checkpoint_s = self._checkpoint_s, 0.0
+            # Data wait = gap between the previous step's end and this begin,
+            # without the part spent saving a checkpoint.
+            data_s, start = None, begin
+            if self._last_end is not None:
+                gap = max(0.0, begin - self._last_end)
+                data_s = gap - min(checkpoint_s, gap)
+                start = begin - data_s
             step_s = end - start
             self._last_end = end
             self._begin = None
@@ -240,7 +294,8 @@ class Hook:
                 "step": self._step,
                 "t_end_ms": int(time.time() * 1000),
                 "step_s": step_s,
-                "data_s": max(0.0, data_s) if data_s is not None else None,
+                "data_s": data_s,
+                "checkpoint_s": checkpoint_s or None,
                 "tokens": tokens,
                 "samples": samples,
                 "flops": flops,
@@ -336,13 +391,28 @@ def start(
     Pass ``model`` to derive FLOPs per token from its parameter count (and,
     for Hugging Face models, its layer count and width when ``seq_len`` is
     given), or pass ``flops_per_token`` explicitly. Without either, step
-    timings are still reported but MFU falls back to hardware counters.
+    timings are still reported but MFU falls back to hardware counters. The
+    same happens for a mixture-of-experts ``model``, whose parameter count
+    overstates its work: pass ``flops_per_token`` for the active parameters.
     """
     global _GLOBAL
     with _GLOBAL_LOCK:
         if _GLOBAL is not None:
             return _GLOBAL
+        moe = False
         if flops_per_token is None and model is not None:
+            try:
+                moe = is_mixture_of_experts(model)
+                if moe:
+                    warnings.warn(
+                        "calibrate_hook: this is a mixture-of-experts model, so FLOPs are not "
+                        "derived from its size. For measured MFU pass flops_per_token="
+                        "transformer_flops_per_token(<active parameters>, ...)",
+                        stacklevel=2,
+                    )
+            except Exception:
+                pass
+        if flops_per_token is None and model is not None and not moe:
             n = _count_params(model)
             cfg = getattr(model, "config", None)
             layers = int(getattr(cfg, "num_hidden_layers", 0) or 0)

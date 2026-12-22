@@ -13,6 +13,7 @@ use crate::collectors::{GpuScope, Throttle};
 use crate::metrics::breakdown::TimeBreakdown;
 use crate::metrics::mfu::MfuEstimate;
 use crate::metrics::steps::StepStats;
+use crate::metrics::timeline::WallClock;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -97,6 +98,9 @@ pub struct SessionSnapshot {
     /// Process-tree CPU, percent of one core.
     pub cpu_pct: Option<f32>,
     pub steps: Option<StepStats>,
+    /// Share of the session spent in training steps (hook only; `null` until
+    /// there is enough to judge).
+    pub wall_clock: Option<WallClock>,
     pub hook_peers: u32,
     pub cost: Option<CostImpact>,
     /// Max spread of mean GPU busy % across devices (multi-GPU only).

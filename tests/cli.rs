@@ -676,6 +676,56 @@ fn report_writes_a_self_contained_page() {
     assert!(page.contains("\"mfu_source\":\"instrumented\""));
 }
 
+/// The last snapshot of a replayed fixture.
+fn replayed(name: &str) -> serde_json::Value {
+    let out = Env::new()
+        .cmd()
+        .args(["watch", "--output", "json", "--replay"])
+        .arg(fixture(name))
+        .assert()
+        .success();
+    String::from_utf8_lossy(&out.get_output().stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .rfind(|v| v["event"] == "snapshot")
+        .expect("a snapshot")
+}
+
+#[test]
+fn saturated_memory_is_named_although_the_gpu_is_busy() {
+    let s = replayed("memory_bound.jsonl");
+    assert_eq!(s["bottleneck"], "memory_bound");
+    assert_eq!(s["breakdown"]["memory_bound_pct"], 100.0);
+}
+
+#[test]
+fn an_offloaded_model_is_not_blamed_on_the_data_loader() {
+    let s = replayed("offloaded_hooked.jsonl");
+    assert_eq!(s["bottleneck"], "idle_in_steps");
+    let action = s["recommendation"]["action"].as_str().unwrap();
+    assert!(action.contains("offloaded"), "{action}");
+}
+
+#[test]
+fn time_outside_training_steps_is_reported() {
+    let s = replayed("time_outside_steps.jsonl");
+    assert_eq!(s["mfu"]["mfu_pct"], 50.0, "MFU of the steps themselves");
+    assert_eq!(s["bottleneck"], "time_outside_steps");
+    let pct = |k: &str| s["wall_clock"][k].as_f64().unwrap().round();
+    assert_eq!(
+        (pct("in_steps_pct"), pct("checkpoint_pct"), pct("other_pct")),
+        (20.0, 30.0, 50.0)
+    );
+}
+
+#[test]
+fn impossible_declared_flops_fall_back_to_counters_with_a_warning() {
+    let s = replayed("overdeclared_flops.jsonl");
+    assert_eq!(s["mfu"]["source"], "tensor_active");
+    assert!(s["mfu"]["mfu_pct"].as_f64().unwrap() < 25.0);
+    assert!(s["warnings"].to_string().contains("mixture-of-experts"));
+}
+
 /// A recording whose throughput is `tps` tokens per second.
 fn recording(env: &Env, name: &str, tps: u32) -> PathBuf {
     let path = env.home.path().join(name);

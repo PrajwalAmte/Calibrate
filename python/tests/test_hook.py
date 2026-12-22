@@ -4,6 +4,7 @@ import socket
 import sys
 import tempfile
 import time
+import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -142,6 +143,24 @@ class HookTest(unittest.TestCase):
         self.assertAlmostEqual(msg["compute_s"], 0.6)
         self.assertAlmostEqual(msg["optimizer_s"], 0.1)
 
+    def test_checkpoint_time_is_reported_apart(self):
+        hook, clock = self.make()
+        s = connect(hook.socket_path)
+        self.addCleanup(s.close)
+        for save in (0.0, 6.0, 0.0):
+            if save:
+                with hook.checkpoint():
+                    clock.advance(save)
+            clock.advance(0.2)
+            with hook.step():
+                clock.advance(0.8)
+        first, second, third = read_lines(s, 4)[1:]
+        self.assertAlmostEqual(second["checkpoint_s"], 6.0)
+        self.assertAlmostEqual(second["data_s"], 0.2)
+        self.assertAlmostEqual(second["step_s"], 1.0)
+        self.assertNotIn("checkpoint_s", first)
+        self.assertNotIn("checkpoint_s", third)
+
     def test_never_raises_into_training(self):
         hook = Hook(hook_dir="/definitely/not/a/dir", sync="none")
         self.assertIsNone(hook.socket_path)
@@ -169,6 +188,67 @@ class HookTest(unittest.TestCase):
             os._exit(0)
         os.waitpid(pid, 0)
         self.assertTrue(os.path.exists(hook.socket_path))
+
+
+class Parameter:
+    requires_grad = True
+
+    def numel(self):
+        return 1000
+
+
+class FakeModel:
+    def __init__(self, layer=object, **config):
+        self.config = types.SimpleNamespace(**config)
+        self.layer = layer()
+
+    def parameters(self):
+        return [Parameter()]
+
+    def modules(self):
+        return [self, self.layer]
+
+
+class MixtureOfExpertsTest(unittest.TestCase):
+    def tearDown(self):
+        calibrate_hook.stop()
+
+    def test_recognised_by_config_or_layer_names(self):
+        sparse_block = type("Ernie4_5_MoeSparseMoeBlock", (), {})
+        for moe in (
+            FakeModel(num_experts=64),
+            FakeModel(num_local_experts=8),
+            FakeModel(moe_num_experts=64),
+            FakeModel(ffn_config={"moe_num_experts": 16}),
+            FakeModel(text_config=types.SimpleNamespace(n_routed_experts=256)),
+            FakeModel(layer=sparse_block),
+        ):
+            self.assertTrue(calibrate_hook.is_mixture_of_experts(moe), vars(moe))
+        homo_encoder = type("HomoEncoder", (), {})
+        for dense in (FakeModel(), FakeModel(num_experts=1), FakeModel(layer=homo_encoder)):
+            self.assertFalse(calibrate_hook.is_mixture_of_experts(dense), vars(dense))
+
+    def test_flops_are_not_derived_from_the_full_size(self):
+        # Regression: every expert was counted, 10x the real work for a 35B
+        # model with 3B active parameters.
+        with self.assertWarnsRegex(UserWarning, "flops_per_token"):
+            h = calibrate_hook.start(
+                model=FakeModel(num_experts=64), hook_dir=tempfile.mkdtemp(), sync="none"
+            )
+        self.assertIsNone(h.flops_per_token)
+
+    def test_declared_flops_are_kept(self):
+        h = calibrate_hook.start(
+            model=FakeModel(num_experts=64),
+            flops_per_token=5.0,
+            hook_dir=tempfile.mkdtemp(),
+            sync="none",
+        )
+        self.assertEqual(h.flops_per_token, 5.0)
+
+    def test_dense_models_still_work(self):
+        h = calibrate_hook.start(model=FakeModel(), hook_dir=tempfile.mkdtemp(), sync="none")
+        self.assertEqual(h.flops_per_token, 6000)
 
 
 class GlobalStartTest(unittest.TestCase):

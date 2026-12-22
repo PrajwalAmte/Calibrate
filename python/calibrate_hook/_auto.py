@@ -5,7 +5,8 @@ How a step is found:
 * **end** — after ``torch.optim.Optimizer.step`` (PyTorch's global hooks, so
   Hugging Face Trainer, Lightning, accelerate and DeepSpeed are covered).
 * **begin** — the first gradient-enabled forward of the model since the last
-  step. The gap before it is data wait.
+  step. The gap before it is data wait, except for time spent in ``torch.save``
+  or safetensors' ``save_file``, which is reported as checkpointing.
 * **model** — the outermost module that owns most of the optimizer's
   parameters.
 
@@ -22,6 +23,7 @@ Rules this module follows:
 
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.abc
 import importlib.util
@@ -34,6 +36,7 @@ from typing import Any, Dict, List, Optional
 
 import calibrate_hook
 
+_SAFETENSORS = "safetensors.torch"
 # Optimizer steps after which we stop looking for the model.
 _DISCOVERY_STEPS = 3
 # The model must own at least this share of the optimized parameters.
@@ -166,10 +169,7 @@ class ModelInfo:
         cfg = getattr(cfg, "text_config", None) or cfg
         self.layers = _first_int(cfg, "num_hidden_layers", "n_layer", "num_layers")
         self.hidden = _first_int(cfg, "hidden_size", "n_embd", "d_model")
-        moe = any(
-            _first_int(cfg, n) > 1
-            for n in ("num_experts", "num_local_experts", "n_routed_experts")
-        )
+        moe = calibrate_hook.is_mixture_of_experts(base)
         transformer = bool(self.layers and self.hidden) or any(
             "Attention" in type(m).__name__ for m in base.modules()
         )
@@ -208,6 +208,9 @@ class Instrument:
         self._handles: List[Any] = []
         self._original_call: Any = None
         self._noticed_tokens = False
+        self._checkpoint_s = 0.0
+        self._step_thread: Optional[int] = None
+        self._patched: List[tuple] = []  # (module, name, original)
         self._reset_step()
 
     def _reset_step(self) -> None:
@@ -249,7 +252,30 @@ class Instrument:
 
         self._original_call = original
         module_cls._call_impl = _call_impl
+        self.time_saves(self.torch, "save")
+        if _SAFETENSORS in sys.modules:
+            self.time_saves(sys.modules[_SAFETENSORS], "save_file")
         return True
+
+    def time_saves(self, module: Any, name: str) -> None:
+        """Wrap a function that writes checkpoints so its time is known."""
+        original = getattr(module, name, None)
+        if original is None:
+            return
+
+        @functools.wraps(original)
+        def save(*args, **kwargs):
+            # Only between steps, and only where the training loop waits for it.
+            if self._begin is not None or threading.get_ident() != self._step_thread:
+                return original(*args, **kwargs)
+            start = self.clock()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                self._checkpoint_s += self.clock() - start
+
+        setattr(module, name, save)
+        self._patched.append((module, name, original))
 
     def uninstall(self) -> None:
         for h in self._handles:
@@ -258,6 +284,9 @@ class Instrument:
         if self._original_call is not None:
             self.torch.nn.Module._call_impl = self._original_call
             self._original_call = None
+        for module, name, function in self._patched:
+            setattr(module, name, function)
+        self._patched = []
 
     # Forward ----------------------------------------------------------------
 
@@ -328,6 +357,8 @@ class Instrument:
             return
 
         self._optimizer_steps += 1
+        self._step_thread = threading.get_ident()
+        checkpoint_s, self._checkpoint_s = self._checkpoint_s, 0.0
         batch = self._batch
         if self._discovering:
             batch = self._choose_model(optimizer) or _Batch()
@@ -347,6 +378,7 @@ class Instrument:
             )
         if self._interrupted:
             self.hook.reset_gap()
+        self.hook.add_checkpoint(checkpoint_s)
         self.hook.step_begin(at=self._begin if self._begin is not None else end)
         if self._compute_s is not None and self._opt_begin is not None:
             self.hook.add_phase("compute", self._compute_s)
@@ -420,11 +452,20 @@ def instrument(torch: Any) -> Optional[Instrument]:
     return _installed
 
 
-class _AfterTorchImport(importlib.abc.MetaPathFinder):
-    """Instrument torch right after the training script imports it."""
+def _time_safetensors(module: Any) -> None:
+    if _installed is not None:
+        _installed.time_saves(module, "save_file")
+
+
+class _AfterImport(importlib.abc.MetaPathFinder):
+    """Call ``callback`` with a module right after the script imports it."""
+
+    def __init__(self, name: str, callback: Any) -> None:
+        self.name = name
+        self.callback = callback
 
     def find_spec(self, name, path=None, target=None):
-        if name != "torch":
+        if name != self.name:
             return None
         sys.meta_path.remove(self)
         spec = importlib.util.find_spec(name)
@@ -435,7 +476,10 @@ class _AfterTorchImport(importlib.abc.MetaPathFinder):
 
         def exec_module(module):
             run(module)
-            instrument(module)
+            try:
+                self.callback(module)
+            except Exception:  # never stop an import from working
+                pass
 
         spec.loader.exec_module = exec_module
         return spec
@@ -443,7 +487,11 @@ class _AfterTorchImport(importlib.abc.MetaPathFinder):
 
 def install() -> None:
     """Called at interpreter start-up by the ``sitecustomize`` shim."""
+    waiting = {f.name for f in sys.meta_path if isinstance(f, _AfterImport)}
+    # Before torch: safetensors.torch imports it.
+    if _SAFETENSORS not in sys.modules and _SAFETENSORS not in waiting:
+        sys.meta_path.insert(0, _AfterImport(_SAFETENSORS, _time_safetensors))
     if "torch" in sys.modules:
         instrument(sys.modules["torch"])
-    elif not any(isinstance(f, _AfterTorchImport) for f in sys.meta_path):
-        sys.meta_path.insert(0, _AfterTorchImport())
+    elif "torch" not in waiting:
+        sys.meta_path.insert(0, _AfterImport("torch", instrument))

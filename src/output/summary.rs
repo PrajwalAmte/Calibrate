@@ -96,7 +96,24 @@ impl SummaryReport {
                 b.data_wait_pct
             ));
         }
+        if let Some(w) = &s.wall_clock {
+            let checkpoint = if w.checkpoint_pct >= 1.0 {
+                format!(", {:.0}% saving checkpoints", w.checkpoint_pct)
+            } else {
+                String::new()
+            };
+            line(format!(
+                "  Wall clock       : {:.0}% in training steps{checkpoint}, {:.0}% other",
+                w.in_steps_pct, w.other_pct
+            ));
+        }
         for g in &s.gpus {
+            if let Some(d) = g.dram_active_pct {
+                line(format!(
+                    "  GPU{:<2} memory b/w : {d:.0}% (about 80% is the practical maximum)",
+                    g.index
+                ));
+            }
             line(format!(
                 "  GPU{:<2} peak VRAM  : {} / {}   temp {}",
                 g.index,

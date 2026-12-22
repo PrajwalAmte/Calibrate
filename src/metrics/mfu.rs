@@ -70,6 +70,10 @@ pub struct MfuEstimate {
     /// Combined peak of the GPUs in use; `None` if any GPU is not in the spec DB.
     pub peak_tflops: Option<f64>,
     pub confidence: Confidence,
+    /// Set when the declared FLOPs exceed the GPUs' peak (percent of peak).
+    /// They cannot be right, so this estimate comes from GPU counters instead.
+    #[serde(skip)]
+    pub rejected_declared_pct: Option<f64>,
 }
 
 impl MfuEstimate {
@@ -81,6 +85,7 @@ impl MfuEstimate {
             achieved_tflops: None,
             peak_tflops: None,
             confidence: Confidence::Low,
+            rejected_declared_pct: None,
         }
     }
 }
@@ -146,10 +151,30 @@ pub fn compute(window: &TickWindow, specs: &HashMap<String, ResolvedSpec>) -> Mf
         peaks.values().copied().sum::<Option<f64>>()
     };
 
-    if let Some(est) = instrumented(window, total_peak) {
-        return est;
+    let declared = instrumented(window, total_peak);
+    let declared_pct = declared
+        .as_ref()
+        .and_then(|e| Some(e.achieved_tflops? / e.peak_tflops.filter(|p| *p > 0.0)? * 100.0));
+    match (declared, declared_pct) {
+        // More than the hardware can do: the declaration is wrong (typically a
+        // mixture-of-experts model counted as dense), and capping it at 100 %
+        // would present the error as a perfect score.
+        (Some(_), Some(pct)) if pct > 100.0 => MfuEstimate {
+            rejected_declared_pct: Some(pct),
+            ..from_counters(window, specs, &peaks, total_peak)
+        },
+        (Some(est), _) => est,
+        (None, _) => from_counters(window, specs, &peaks, total_peak),
     }
+}
 
+/// MFU estimated from GPU activity counters.
+fn from_counters(
+    window: &TickWindow,
+    specs: &HashMap<String, ResolvedSpec>,
+    peaks: &BTreeMap<u32, Option<f64>>,
+    total_peak: Option<f64>,
+) -> MfuEstimate {
     let reliable = if window.len() >= MIN_RELIABLE_SAMPLES {
         Confidence::High
     } else {
@@ -210,6 +235,7 @@ pub fn compute(window: &TickWindow, specs: &HashMap<String, ResolvedSpec>) -> Mf
         achieved_tflops: achieved,
         peak_tflops: total_peak,
         confidence: reliable,
+        rejected_declared_pct: None,
     }
 }
 
@@ -247,6 +273,7 @@ fn instrumented(window: &TickWindow, total_peak: Option<f64>) -> Option<MfuEstim
         } else {
             Confidence::Low
         },
+        rejected_declared_pct: None,
     })
 }
 
@@ -336,6 +363,7 @@ mod tests {
                 t_end_ms: i * 1000,
                 step_s: 1.0,
                 data_s: Some(0.1),
+                checkpoint_s: None,
                 compute_s: Some(0.8),
                 optimizer_s: Some(0.1),
                 tokens: Some(1000),
@@ -352,6 +380,36 @@ mod tests {
             "{:?}",
             est.mfu_pct
         );
+    }
+
+    #[test]
+    fn impossible_declared_flops_are_rejected_not_capped() {
+        // Regression: a mixture-of-experts model declared as dense claimed 2×
+        // the GPU's peak and was shown as a measured 100 %.
+        let name = "NVIDIA H100 80GB HBM3";
+        let mut w = TickWindow::new();
+        for i in 0..20u64 {
+            let mut t = tick(i * 1000, vec![named(0, name, 90.0, 1830)], Some(80.0));
+            t.steps.push(StepEvent {
+                pid: 1,
+                rank: None,
+                step: i,
+                t_end_ms: i * 1000,
+                step_s: 1.0,
+                data_s: None,
+                checkpoint_s: None,
+                compute_s: None,
+                optimizer_s: None,
+                tokens: Some(1000),
+                samples: None,
+                flops: Some(2.0 * 989e12),
+            });
+            w.push(t);
+        }
+        let est = compute(&w, &specs_for(name));
+        assert_eq!(est.source, MfuSource::KernelBusy);
+        assert!(est.upper_bound);
+        assert!((est.rejected_declared_pct.unwrap() - 200.0).abs() < 0.1);
     }
 
     #[test]

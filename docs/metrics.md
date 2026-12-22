@@ -23,7 +23,10 @@ are kept for the best source seen: when the hook's first steps arrive they
 restart, so seconds of busy-time readings at start-up never pollute measured
 MFU statistics.
 
-Instrumented MFU is only as meaningful as the declared FLOPs. Counting padding
+Instrumented MFU describes the training steps only; see
+[wall-clock time](#wall-clock-time) for the rest. Declared FLOPs above the GPUs'
+peak are impossible, so they are ignored with a warning and MFU comes from
+counters. Instrumented MFU is only as meaningful as the declared FLOPs. Counting padding
 tokens raises MFU without raising throughput — see [hook.md](hook.md#count-real-tokens-not-padding).
 
 **Clock ratio.** Peak TFLOPS are specified at the boost clock, so activity at a
@@ -50,14 +53,33 @@ Heuristic classes (thresholds are deliberately coarse):
 
 | Class | Rule |
 |---|---|
-| `compute` | busy > 60 % |
-| `memory_bound` | memory controller / DRAM activity > 80 % |
+| `memory_bound` | DRAM activity ≥ 60 % while tensor cores are < 30 % active (GPM/DCGM), or busy ≤ 60 % with memory activity > 80 % |
+| `compute` | otherwise, busy > 60 % |
 | `data_wait` | busy < 15 % and process-tree CPU > 30 % of a core |
 | `sync_stall` | busy < 15 % and CPU < 10 % |
 | `other` | everything else (partial GPU use) |
 
 "Busy" is SM activity when profiling counters exist, else kernel-busy time.
 CPU is summed over the **whole process tree**, so DataLoader workers count.
+About 80 % DRAM activity is the most a GPU can reach in practice
+([NVIDIA DCGM guide](https://docs.nvidia.com/datacenter/dcgm/latest/learn/modules/profiling.html)),
+so 60 % is three quarters of the real ceiling.
+
+An idle GPU with a busy CPU usually waits for data, but offloading weights to CPU
+memory or disk looks the same. Without the hook, calibrate therefore calls the
+input pipeline the *likely* bottleneck and quotes no gain.
+
+## Wall-clock time
+
+`wall_clock` (hook only) says how much of the session went into training steps:
+`in_steps_pct`, `checkpoint_pct` (saving between steps) and `other_pct`
+(evaluation, sample generation, logging). It is measured from the first to the
+last step seen, over the whole session, and is `null` before 10 steps and 30 s.
+
+This matters because MFU, step time and throughput leave that time out: a job at
+50 % MFU that trains for a fifth of the time uses the GPU far less than 50 %
+suggests. `cost` follows MFU, so it leaves that time out as well. Progress lost
+to crashes and restarts is not included.
 
 ## Bottlenecks
 
@@ -66,14 +88,17 @@ Checked in this order; the first match is reported with one recommendation:
 `warming_up` → `no_gpu_metrics` → `no_gpu_activity` → `thermal_throttle` →
 `power_capped` (power-cap reason **and** clock < 90 % of boost) →
 `hardware_slowdown` → `gpu_imbalance` (busy spread > 20 ppt) →
-`data_loader` (wait > 15 %) → `sync_stall` (> 10 %) → `memory_bound` (> 15 %) →
+`time_outside_steps` (> 20 % of wall-clock time, and more than data wait) →
+`data_loader` (wait > 15 %) → `sync_stall` (> 10 %) → `memory_bound` (> 15 %, or
+on average with the hook) → `idle_in_steps` (hook only: GPU busy < 50 % although
+batches arrive on time) →
 `optimizer_heavy` (> 20 %, instrumented only) → `clock_underspeed` (busy > 50 %,
 clock < 85 % of boost, no throttle reason) → `erratic_steps` (see below)
 → `below_target_mfu` → `unverified` (only a busy-time bound, and it is above
 target) → `none`.
 
 Expected MFU gains are only quoted where they follow from measurement: removing
-an input-pipeline wait of fraction *w* raises throughput by 1/(1−*w*).
+a measured input-pipeline wait of fraction *w* raises throughput by 1/(1−*w*).
 
 ## Other signals
 

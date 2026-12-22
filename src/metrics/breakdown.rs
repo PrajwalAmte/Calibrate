@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 
+use crate::collectors::ProfMetrics;
 use crate::metrics::window::TickWindow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -33,7 +34,7 @@ pub struct TimeBreakdown {
     /// GPU idle while the CPU is also idle (heuristic only): host-device
     /// synchronisation, logging, checkpointing, collective waits.
     pub sync_stall_pct: f32,
-    /// Memory controller saturated while compute is low (heuristic only).
+    /// Memory bandwidth in use while compute is low (heuristic only).
     pub memory_bound_pct: f32,
     /// Optimizer step (instrumented only).
     pub optimizer_pct: f32,
@@ -106,8 +107,25 @@ enum Slot {
     Other,
 }
 
+/// Memory bandwidth in use, percent of the theoretical maximum, above which a
+/// GPU counts as limited by it. NVIDIA's DCGM guide gives about 80 % as the
+/// most that is achievable, so this is three quarters of the real ceiling.
+const DRAM_LIMITED_PCT: f32 = 60.0;
+/// Tensor cores busier than this are doing real work despite the memory load.
+const TENSOR_LOW_PCT: f32 = 30.0;
+
+/// Whether memory bandwidth, not compute, holds this GPU back. Needs profiling
+/// counters: NVML's memory utilization is a share of time, not of bandwidth.
+pub fn is_memory_bound(dram_active: f64, tensor_active: f64) -> bool {
+    dram_active >= f64::from(DRAM_LIMITED_PCT) && tensor_active < f64::from(TENSOR_LOW_PCT)
+}
+
 /// Classify one GPU observation. Thresholds are deliberately coarse.
-fn classify(busy: f32, cpu: f32, mem: Option<f32>) -> Slot {
+fn classify(busy: f32, cpu: f32, mem: Option<f32>, prof: Option<&ProfMetrics>) -> Slot {
+    let profiled = prof.and_then(|p| Some((p.dram_active_pct?, p.tensor_active_pct?)));
+    if profiled.is_some_and(|(d, t)| is_memory_bound(d.into(), t.into())) {
+        return Slot::MemoryBound;
+    }
     if busy > 60.0 {
         return Slot::Compute;
     }
@@ -131,7 +149,7 @@ fn heuristic(window: &TickWindow) -> TimeBreakdown {
         for g in &t.gpus {
             let Some(busy) = g.busy_pct() else { continue };
             let mem = g.prof.and_then(|p| p.dram_active_pct).or(g.mem_util_pct);
-            counts[classify(busy, cpu, mem) as usize] += 1;
+            counts[classify(busy, cpu, mem, g.prof.as_ref()) as usize] += 1;
             n += 1;
         }
     }
@@ -193,12 +211,30 @@ mod tests {
 
     #[test]
     fn classification_table() {
-        assert_eq!(classify(75.0, 20.0, Some(50.0)), Slot::Compute);
-        assert_eq!(classify(5.0, 60.0, Some(10.0)), Slot::DataWait);
-        assert_eq!(classify(5.0, 5.0, Some(10.0)), Slot::SyncStall);
-        assert_eq!(classify(40.0, 20.0, Some(90.0)), Slot::MemoryBound);
-        assert_eq!(classify(35.0, 15.0, Some(30.0)), Slot::Other);
-        assert_eq!(classify(35.0, 15.0, None), Slot::Other);
+        assert_eq!(classify(75.0, 20.0, Some(50.0), None), Slot::Compute);
+        assert_eq!(classify(5.0, 60.0, Some(10.0), None), Slot::DataWait);
+        assert_eq!(classify(5.0, 5.0, Some(10.0), None), Slot::SyncStall);
+        assert_eq!(classify(40.0, 20.0, Some(90.0), None), Slot::MemoryBound);
+        assert_eq!(classify(35.0, 15.0, Some(30.0), None), Slot::Other);
+        assert_eq!(classify(35.0, 15.0, None, None), Slot::Other);
+    }
+
+    #[test]
+    fn a_busy_gpu_can_be_memory_bound() {
+        // Regression: any GPU over 60 % busy was "compute", so saturated
+        // memory with idle tensor cores was never reported.
+        let prof = |dram, tensor| ProfMetrics {
+            source: crate::collectors::ProfSource::Gpm,
+            sm_active_pct: Some(95.0),
+            sm_occupancy_pct: None,
+            tensor_active_pct: tensor,
+            dram_active_pct: Some(dram),
+        };
+        let slot = |p: ProfMetrics| classify(95.0, 100.0, p.dram_active_pct, Some(&p));
+        assert_eq!(slot(prof(75.0, Some(12.0))), Slot::MemoryBound);
+        assert_eq!(slot(prof(70.0, Some(45.0))), Slot::Compute);
+        assert_eq!(slot(prof(35.0, Some(12.0))), Slot::Compute);
+        assert_eq!(slot(prof(75.0, None)), Slot::Compute, "no evidence");
     }
 
     #[test]
@@ -242,6 +278,7 @@ mod tests {
             t_end_ms: i,
             step_s: total,
             data_s: Some(data),
+            checkpoint_s: None,
             compute_s: compute,
             optimizer_s: opt,
             tokens: None,

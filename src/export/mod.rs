@@ -265,6 +265,21 @@ pub fn points(s: &SessionSnapshot) -> Vec<Point> {
         );
     }
 
+    if let Some(w) = &s.wall_clock {
+        for (phase, pct) in [
+            ("steps", w.in_steps_pct),
+            ("checkpoint", w.checkpoint_pct),
+            ("other", w.other_pct),
+        ] {
+            b.gauge(
+                "calibrate_wall_clock_ratio",
+                "Share of the session in training steps, checkpointing or other work.",
+                Some(pct / 100.0),
+                &[("phase", phase.to_string())],
+            );
+        }
+    }
+
     b.gauge(
         "calibrate_bottleneck",
         "1 for the currently detected primary bottleneck.",

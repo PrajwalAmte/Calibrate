@@ -150,6 +150,7 @@ mod tests {
             t_end_ms: 0,
             step_s,
             data_s: None,
+            checkpoint_s: None,
             compute_s: None,
             optimizer_s: None,
             tokens,

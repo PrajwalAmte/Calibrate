@@ -112,6 +112,38 @@ def main():
     write("cpu_only.jsonl", no_gpu, [
         {**tick(i, [], cpu=120.0), "scope": "none"} for i in range(10)])
 
+    def hooked(i, steps, **g):
+        return tick(i, [gpu(**g)], steps=steps,
+                    peers=[{"pid": 4242, "rank": 0, "world_size": 1,
+                            "framework": "pytorch", "device": "cuda:0"}])
+
+    def step(n, end_ms, step_s, data_s, mfu, **extra):
+        return {"pid": 4242, "rank": 0, "step": n, "t_end_ms": end_ms, "step_s": step_s,
+                "data_s": data_s, "tokens": 65536, "samples": 32,
+                "flops": mfu * 989e12 * step_s, **extra}
+
+    # Memory bandwidth saturated, tensor cores idle, GPU "99 % busy".
+    write("memory_bound.jsonl", header(), [
+        tick(i, [gpu(util=99, tensor=12, sm=95, mem=75)]) for i in range(40)])
+
+    # Offloaded model: batches are ready, but the GPU waits for transfers.
+    write("offloaded_hooked.jsonl", header(), [
+        hooked(i, [step(20 + i, T0 + i * 2000, 2.0, 0.01, 0.03)],
+               util=8, tensor=3, sm=8, mem=5)
+        for i in range(40)])
+
+    # In every 2 s: a 0.4 s step at 50 % MFU, 0.6 s of saving, 1 s of evaluation.
+    write("time_outside_steps.jsonl", header(), [
+        hooked(i, [step(20 + i, T0 + i * 2000, 0.4, None, 0.5, checkpoint_s=0.6)],
+               util=70, tensor=30, sm=65)
+        for i in range(40)])
+
+    # Mixture-of-experts model declared as dense: twice what the GPU can do.
+    write("overdeclared_flops.jsonl", header(), [
+        hooked(i, [step(20 + i, T0 + i * 2000, 2.0, 0.01, 2.0)],
+               util=95, tensor=20, sm=90)
+        for i in range(40)])
+
     print("wrote fixtures to", os.path.normpath(OUT))
 
 

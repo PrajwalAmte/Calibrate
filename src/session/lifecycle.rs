@@ -10,9 +10,11 @@ use tracing::{info, warn};
 
 use crate::analysis::bottleneck::{BottleneckDetector, DetectInput};
 use crate::analysis::recommendations::{Accelerator, RecContext, RecommendationEngine};
-use crate::collectors::{GpuScope, Tick};
+use crate::collectors::{GpuScope, ProfMetrics, Tick};
 use crate::gpu_specs::{ResolvedSpec, SpecDb};
+use crate::metrics::breakdown::BreakdownSource;
 use crate::metrics::mfu::{MfuEstimate, MfuSource};
+use crate::metrics::timeline::Timeline;
 use crate::metrics::window::{TickWindow, MIN_RELIABLE_SAMPLES};
 use crate::metrics::{breakdown, mfu, steps};
 use crate::session::state::{
@@ -66,6 +68,7 @@ pub struct Analyzer {
     specs_db: SpecDb,
     specs: HashMap<String, ResolvedSpec>,
     window: TickWindow,
+    timeline: Timeline,
     first_ts: Option<u64>,
     last_ts: Option<u64>,
     ticks: u64,
@@ -89,6 +92,7 @@ impl Analyzer {
             specs_db,
             specs: HashMap::new(),
             window: TickWindow::new(),
+            timeline: Timeline::default(),
             first_ts: None,
             last_ts: None,
             ticks: 0,
@@ -133,6 +137,9 @@ impl Analyzer {
                 }
             }
         }
+        for s in &tick.steps {
+            self.timeline.record(s);
+        }
         self.window.push(tick);
 
         let elapsed = self.elapsed_secs();
@@ -140,6 +147,7 @@ impl Analyzer {
         self.record_mfu(&est);
         let bd = breakdown::infer(&self.window);
         let step_stats = steps::compute(&self.window);
+        let wall_clock = self.timeline.summary();
 
         let latest = self.window.latest().expect("just pushed");
         if let Some(f) = latest.hook_peers.iter().find_map(|p| p.framework.clone()) {
@@ -154,6 +162,16 @@ impl Analyzer {
         });
         let busy_pct = (!busy_mean.is_empty())
             .then(|| (busy_mean.values().sum::<f64>() / busy_mean.len() as f64) as f32);
+        let mean = |signal: fn(&ProfMetrics) -> Option<f32>| {
+            let v = mfu::per_gpu_mean(&self.window, |g| {
+                g.prof.as_ref().and_then(signal).map(f64::from)
+            });
+            (!v.is_empty()).then(|| v.values().sum::<f64>() / v.len() as f64)
+        };
+        let memory_bound = match (mean(|p| p.dram_active_pct), mean(|p| p.tensor_active_pct)) {
+            (Some(dram), Some(tensor)) => breakdown::is_memory_bound(dram, tensor),
+            _ => false,
+        };
         let clocks: Vec<f32> = gpus.iter().filter_map(|g| g.clock_pct_of_boost).collect();
         let clock_pct =
             (!clocks.is_empty()).then(|| clocks.iter().sum::<f32>() / clocks.len() as f32);
@@ -178,6 +196,8 @@ impl Analyzer {
             clock_pct_of_boost: clock_pct,
             busy_pct,
             steps_erratic: step_stats.as_ref().is_some_and(|s| s.erratic),
+            memory_bound,
+            outside_steps_pct: wall_clock.as_ref().map(|w| w.outside_steps_pct()),
             gpu_divergence_ppt: divergence,
             target_mfu: self.cfg.target_mfu,
             samples: self.window.len(),
@@ -190,10 +210,12 @@ impl Analyzer {
                 framework: self.framework.as_deref(),
                 mfu_pct: est.mfu_pct,
                 data_wait_pct: bd.data_wait_pct,
+                split_measured: bd.source == BreakdownSource::Instrumented,
                 target_mfu: self.cfg.target_mfu,
                 // Steps outlive the connection when the job is shutting down.
                 hook_active: !latest.hook_peers.is_empty() || step_stats.is_some(),
                 steps: step_stats.as_ref(),
+                wall_clock: wall_clock.as_ref(),
             },
         );
 
@@ -235,6 +257,13 @@ impl Analyzer {
             }
         }
         warnings.dedup();
+        if let Some(pct) = est.rejected_declared_pct {
+            warnings.push(format!(
+                "The training hook declares {:.1}× the FLOPs these GPUs can do, so its FLOPs are \
+                 ignored. For mixture-of-experts models, declare only the active parameters",
+                pct / 100.0
+            ));
+        }
 
         SessionSnapshot {
             schema_version: SCHEMA_VERSION,
@@ -261,6 +290,7 @@ impl Analyzer {
             gpus,
             cpu_pct: latest.cpu_pct,
             steps: step_stats,
+            wall_clock,
             hook_peers: latest.hook_peers.len() as u32,
             cost,
             gpu_divergent: divergence.is_some_and(|d| d > 20.0),
@@ -600,6 +630,7 @@ mod tests {
                     t_end_ms: i * 1000,
                     step_s: 1.0,
                     data_s: None,
+                    checkpoint_s: None,
                     compute_s: None,
                     optimizer_s: None,
                     tokens: None,

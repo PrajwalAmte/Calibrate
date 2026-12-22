@@ -31,6 +31,7 @@ struct Snapshot {
     recommendation: Finding,
     gpus: Vec<Gpu>,
     steps: Option<Steps>,
+    wall_clock: Option<WallClock>,
     cost: Option<Cost>,
     warnings: Vec<String>,
 }
@@ -69,6 +70,7 @@ pub struct Finding {
 struct Gpu {
     util_pct: Option<f64>,
     sm_active_pct: Option<f64>,
+    dram_active_pct: Option<f64>,
     vram_used_mib: Option<f64>,
     peak_vram_mib: Option<f64>,
     vram_total_mib: Option<f64>,
@@ -80,6 +82,13 @@ struct Steps {
     p50_ms: f64,
     tokens_per_sec: Option<f64>,
     samples_per_sec: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct WallClock {
+    in_steps_pct: f64,
+    checkpoint_pct: f64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -117,6 +126,11 @@ pub struct Summary {
     pub samples_per_sec: Option<f64>,
     pub step_ms: Option<f64>,
     pub gpu_busy_pct: Option<f64>,
+    /// Memory bandwidth in use, from GPM/DCGM counters.
+    pub mem_bandwidth_pct: Option<f64>,
+    /// Share of the session inside training steps, and saving checkpoints.
+    pub in_steps_pct: Option<f64>,
+    pub checkpoint_pct: Option<f64>,
     pub peak_vram_gib: Option<f64>,
     pub vram_total_gib: Option<f64>,
     /// Typical split over the session, adding up to 100; `split_measured` says
@@ -227,6 +241,8 @@ fn summarise(snapshots: &[Snapshot]) -> Result<Summary> {
         .find(|s| s.bottleneck != "warming_up")
         .unwrap_or(last);
     let cost = last.cost.as_ref();
+    // Covers the whole session so far, so the last one says it all.
+    let wall_clock = snapshots.iter().rev().find_map(|s| s.wall_clock.as_ref());
 
     Ok(Summary {
         calibrate_version: last.calibrate_version.clone(),
@@ -246,6 +262,13 @@ fn summarise(snapshots: &[Snapshot]) -> Result<Summary> {
         samples_per_sec: median(steps().filter_map(|s| s.samples_per_sec)),
         step_ms: median(steps().map(|s| s.p50_ms)),
         gpu_busy_pct: median(snapshots.iter().filter_map(busy_of)),
+        mem_bandwidth_pct: median(
+            snapshots
+                .iter()
+                .filter_map(|s| mean(s.gpus.iter().filter_map(|g| g.dram_active_pct))),
+        ),
+        in_steps_pct: wall_clock.map(|w| w.in_steps_pct),
+        checkpoint_pct: wall_clock.map(|w| w.checkpoint_pct),
         peak_vram_gib: snapshots
             .iter()
             .flat_map(|s| s.gpus.iter().filter_map(|g| g.peak_vram_mib))

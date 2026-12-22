@@ -13,6 +13,36 @@ versioned separately (see `docs/json-schema.md`).
   failing on numbers from different hardware. The JSON output adds
   `gate_skipped` with the reason.
 
+- Declared FLOPs above the GPUs' peak are ignored with a warning, and MFU comes
+  from GPU counters. They used to be capped and shown as a measured 100 %.
+- Without the hook, the input pipeline is called the *likely* bottleneck and no
+  gain is quoted: offloading to CPU memory or disk looks the same to counters.
+
+### Added
+
+- Wall-clock time (hook only): how much of the session went into training
+  steps, checkpointing and other work, in the live view, summary, report,
+  `compare`, JSON (`wall_clock`) and metrics (`calibrate_wall_clock_ratio`).
+  A new finding, `time_outside_steps`, is raised above 20 %. Evaluation and
+  generation used to be left out without a word.
+- Finding `idle_in_steps`: batches arrive on time but the GPU is mostly idle
+  within each step, as with offloaded models.
+- Memory bandwidth in the live view, summary, report and `compare`.
+- Hook: `hook.checkpoint()` and the `checkpoint_s` field.
+
+### Fixed
+
+- Saving a checkpoint was reported as waiting for data, with advice to add
+  DataLoader workers. `calibrate run` now times `torch.save` and safetensors'
+  `save_file`; the Trainer and Lightning callbacks no longer count saving or
+  evaluation as data wait.
+- `calibrate_hook.start(model=...)` counted every expert of a mixture-of-experts
+  model, about 10× the real work for a 35B model with 3B active. It now warns and
+  derives nothing. `calibrate run` also recognises more of these models.
+- A GPU over 60 % busy was never reported as limited by memory bandwidth.
+- `compare` printed "better" or "worse" next to figures it said were not judged
+  because the GPUs differ. Cost per token is still judged.
+
 ### Internal
 
 - Rate limits (the `run` status line, OTLP pushes and OTLP failure warnings)

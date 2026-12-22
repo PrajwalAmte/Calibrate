@@ -72,6 +72,7 @@ readings are omitted, never exported as 0.
 | `calibrate_time_breakdown_ratio` | gauge | `phase, source` | |
 | `calibrate_step_duration_seconds` | gauge | `quantile` | hook |
 | `calibrate_steps_per_second`, `calibrate_tokens_per_second` | gauge | | hook |
+| `calibrate_wall_clock_ratio` | gauge | `phase` | hook; `steps`, `checkpoint` or `other` |
 | `calibrate_bottleneck` | gauge | `kind` | 1 for the current finding |
 | `calibrate_gpu_divergence_ratio` | gauge | | multi-GPU spread |
 | `calibrate_cost_waste_ratio` | gauge | `lower_bound` | |
