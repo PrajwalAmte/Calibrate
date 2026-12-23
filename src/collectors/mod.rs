@@ -81,6 +81,30 @@ impl Throttle {
     }
 }
 
+/// A power limit next to the one the card ships with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PowerLimit {
+    pub enforced_w: f32,
+    pub default_w: f32,
+}
+
+impl PowerLimit {
+    /// `None` unless both are known.
+    pub fn new(enforced_w: Option<f32>, default_w: Option<f32>) -> Option<Self> {
+        Some(Self {
+            enforced_w: enforced_w?,
+            default_w: default_w.filter(|d| *d > 0.0)?,
+        })
+    }
+    pub fn share(&self) -> f32 {
+        self.enforced_w / self.default_w
+    }
+    /// A few percent below the default is rounding, not a decision.
+    pub fn lowered(&self) -> bool {
+        self.share() < 0.95
+    }
+}
+
 /// One GPU at one point in time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuSample {
@@ -98,7 +122,11 @@ pub struct GpuSample {
     pub mem_util_pct: Option<f32>,
     pub temperature_c: Option<f32>,
     pub power_w: Option<f32>,
+    /// Limit in force, which the owner of the machine can lower.
     pub power_limit_w: Option<f32>,
+    /// Limit the card ships with.
+    #[serde(default)]
+    pub power_limit_default_w: Option<f32>,
     /// `None` when the platform does not report throttle reasons.
     #[serde(default)]
     pub throttle: Option<Throttle>,
@@ -109,6 +137,10 @@ impl GpuSample {
     /// counters exist, else kernel-busy utilization.
     pub fn busy_pct(&self) -> Option<f32> {
         self.prof.and_then(|p| p.sm_active_pct).or(self.util_pct)
+    }
+
+    pub fn power_limit(&self) -> Option<PowerLimit> {
+        PowerLimit::new(self.power_limit_w, self.power_limit_default_w)
     }
 }
 
@@ -199,6 +231,7 @@ pub mod testing {
             temperature_c: Some(65.0),
             power_w: Some(200.0),
             power_limit_w: Some(350.0),
+            power_limit_default_w: None,
             throttle: Some(Throttle::default()),
         }
     }

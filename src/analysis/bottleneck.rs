@@ -17,7 +17,8 @@ pub enum Bottleneck {
     NoGpuActivity,
     /// Clocks reduced because the GPU is too hot.
     ThermalThrottle,
-    /// Clocks reduced by the board power limit.
+    /// Slowed by a power limit below the card's default, or by a power cap
+    /// that heavy load does not explain.
     PowerCapped,
     /// Clocks reduced by a hardware slowdown signal (power brake, PSU, ...).
     HardwareSlowdown,
@@ -58,7 +59,13 @@ pub struct DetectInput<'a> {
     pub has_gpu_backend: bool,
     pub gpus_in_use: usize,
     pub thermal_throttle: bool,
+    /// A GPU reports the power cap as the reason for its clock.
     pub power_cap: bool,
+    /// Every GPU reporting it is at its default limit and holds a normal clock:
+    /// that is what a healthy card does under heavy load.
+    pub power_cap_normal: bool,
+    /// A GPU reporting it has a limit below the card's default.
+    pub power_limit_lowered: bool,
     pub hw_slowdown: bool,
     /// Mean SM clock relative to the spec's boost clock (percent), if known.
     pub clock_pct_of_boost: Option<f32>,
@@ -92,7 +99,7 @@ impl BottleneckDetector {
             return Bottleneck::ThermalThrottle;
         }
         let clock_low = i.clock_pct_of_boost.is_some_and(|c| c < 90.0);
-        if i.power_cap && clock_low {
+        if i.power_cap && !i.power_cap_normal && clock_low {
             return Bottleneck::PowerCapped;
         }
         if i.hw_slowdown {
@@ -137,6 +144,10 @@ impl BottleneckDetector {
             && !i.hw_slowdown
         {
             return Bottleneck::ClockUnderspeed;
+        }
+        // The clock held up, so this costs less than the causes above.
+        if i.power_limit_lowered {
+            return Bottleneck::PowerCapped;
         }
         if i.steps_erratic {
             return Bottleneck::ErraticSteps;
@@ -192,6 +203,8 @@ mod tests {
             gpus_in_use: 1,
             thermal_throttle: false,
             power_cap: false,
+            power_cap_normal: false,
+            power_limit_lowered: false,
             hw_slowdown: false,
             clock_pct_of_boost: Some(100.0),
             busy_pct: Some(90.0),
@@ -245,6 +258,32 @@ mod tests {
         i.power_cap = true;
         assert_eq!(BottleneckDetector::detect(&i), Bottleneck::None);
         i.clock_pct_of_boost = Some(80.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::PowerCapped);
+    }
+
+    #[test]
+    fn a_healthy_card_at_its_power_limit_is_not_a_finding() {
+        let (m, b) = (mfu(60.0, false), bd(0.0, 0.0, 0.0));
+        let mut i = input(&m, &b);
+        i.power_cap = true;
+        i.power_cap_normal = true;
+        i.clock_pct_of_boost = Some(74.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::None);
+    }
+
+    #[test]
+    fn a_lowered_limit_ranks_by_what_it_does_to_the_clock() {
+        let (m, wait) = (mfu(50.0, false), bd(30.0, 0.0, 0.0));
+        let mut i = input(&m, &wait);
+        i.power_cap = true;
+        i.power_limit_lowered = true;
+        i.clock_pct_of_boost = Some(99.0);
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::DataLoader);
+        let calm = bd(0.0, 0.0, 0.0);
+        i.breakdown = &calm;
+        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::PowerCapped);
+        i.breakdown = &wait;
+        i.clock_pct_of_boost = Some(43.0);
         assert_eq!(BottleneckDetector::detect(&i), Bottleneck::PowerCapped);
     }
 

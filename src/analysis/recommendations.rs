@@ -10,6 +10,7 @@
 use serde::Serialize;
 
 use crate::analysis::bottleneck::Bottleneck;
+use crate::collectors::PowerLimit;
 use crate::metrics::steps::StepStats;
 use crate::metrics::timeline::WallClock;
 
@@ -42,6 +43,8 @@ pub struct RecContext<'a> {
     /// The time split was timed by the hook, not inferred from counters.
     pub split_measured: bool,
     pub target_mfu: f32,
+    /// The most reduced power limit among the GPUs held back by theirs.
+    pub power_limit: Option<PowerLimit>,
     pub hook_active: bool,
     pub wall_clock: Option<&'a WallClock>,
     pub steps: Option<&'a StepStats>,
@@ -147,6 +150,30 @@ impl RecommendationEngine {
                 "Clocks are being reduced for temperature. Check cooling and fan curves; on \
                  cloud instances ask for a different host. Throttling lowers every other \
                  figure until it is fixed."
+                    .into(),
+                None,
+            ),
+            Bottleneck::PowerCapped if c.power_limit.is_some_and(|p| p.lowered()) => {
+                let (enforced, default) = c
+                    .power_limit
+                    .map_or((0.0, 0.0), |p| (p.enforced_w, p.default_w));
+                (
+                    format!("GPU power limit was lowered to {enforced:.0} W of {default:.0} W"),
+                    format!(
+                        "The GPU is running into a power limit below the card's default, so it \
+                         is slower than the same card elsewhere. On your own machine, restore it \
+                         with `sudo nvidia-smi -pl {default:.0}` unless it was lowered on \
+                         purpose. On a rented one, ask the provider to raise it or give you \
+                         another machine."
+                    ),
+                    None,
+                )
+            }
+            Bottleneck::PowerCapped if c.power_limit.is_some() => (
+                "GPU clock is too low for its power limit".into(),
+                "The power limit is at the card's default, but the clock is far below what a \
+                 healthy card of this model holds even under its heaviest load. Check cooling \
+                 and power delivery; on a rented machine, ask for another one."
                     .into(),
                 None,
             ),
@@ -367,6 +394,7 @@ mod tests {
             data_wait_pct: 25.0,
             split_measured: true,
             target_mfu: 45.0,
+            power_limit: None,
             hook_active: false,
             wall_clock: None,
             steps: None,
@@ -457,6 +485,22 @@ mod tests {
             a.contains("evaluation") && !a.contains("checkpoints takes"),
             "{a}"
         );
+    }
+
+    #[test]
+    fn power_advice_fits_the_limit() {
+        let advice = |enforced, default| {
+            let mut c = ctx(Accelerator::Cuda);
+            c.power_limit = PowerLimit::new(Some(enforced), default);
+            let r = RecommendationEngine::recommend(Bottleneck::PowerCapped, &c);
+            format!("{}: {}", r.title, r.action)
+        };
+        let a = advice(525.0, Some(700.0));
+        assert!(a.contains("525 W of 700 W") && a.contains("-pl 700"), "{a}");
+        let a = advice(700.0, Some(700.0));
+        assert!(a.contains("cooling") && !a.contains("-pl"), "{a}");
+        // Older drivers and traces do not have the default.
+        assert!(advice(700.0, None).contains("if the enforced limit is below"));
     }
 
     #[test]

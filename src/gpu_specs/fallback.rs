@@ -22,6 +22,18 @@ mod tests {
         let mut names = HashSet::new();
         for s in &specs {
             assert!(s.is_valid(), "invalid entry {s:?}");
+            assert!(
+                s.sustained_bf16_tflops
+                    .is_none_or(|t| t > 0.0 && t <= s.bf16_tflops),
+                "{}: sustained rate above peak",
+                s.name
+            );
+            assert!(
+                s.sustained_clock_mhz
+                    .is_none_or(|c| c as f64 <= s.boost_clock_mhz as f64 * 1.1),
+                "{}: sustained clock above boost",
+                s.name
+            );
             assert!(names.insert(s.name.to_lowercase()), "duplicate {}", s.name);
             assert!(
                 s.bf16_tflops >= s.fp32_tflops * 0.99 || s.name.starts_with("GTX"),

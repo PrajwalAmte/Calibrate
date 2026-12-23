@@ -248,6 +248,7 @@ pub struct WatchArgs {
     pub interval: Option<f64>,
 
     /// Target MFU percentage used for "below target" and waste calculations.
+    /// Default: 45, or less on GPUs that cannot reach it.
     #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
     pub target_mfu: Option<f32>,
 
@@ -321,6 +322,7 @@ pub struct RunArgs {
     pub interval: Option<f64>,
 
     /// Target MFU percentage used for "below target" and waste calculations.
+    /// Default: 45, or less on GPUs that cannot reach it.
     #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
     pub target_mfu: Option<f32>,
 

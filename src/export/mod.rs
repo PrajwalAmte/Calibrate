@@ -124,7 +124,7 @@ pub fn points(s: &SessionSnapshot) -> Vec<Point> {
     );
     b.gauge(
         "calibrate_target_mfu_ratio",
-        "Configured MFU target (0-1).",
+        "MFU target (0-1): as configured, else what the GPUs in use can reach.",
         Some(s.target_mfu_pct as f64 / 100.0),
         &[],
     );
@@ -195,6 +195,12 @@ pub fn points(s: &SessionSnapshot) -> Vec<Point> {
             "calibrate_gpu_power_limit_watts",
             "Enforced board power limit.",
             g.power_limit_w.map(f64::from),
+            &gl,
+        );
+        b.gauge(
+            "calibrate_gpu_power_limit_default_watts",
+            "Power limit the card ships with.",
+            g.power_limit_default_w.map(f64::from),
             &gl,
         );
         if let Some(t) = g.throttle {
@@ -334,7 +340,7 @@ pub(crate) mod tests {
             metrics_source: "nvml".into(),
             scope: GpuScope::Process,
             cost_per_hour: Some(2.0),
-            target_mfu: 45.0,
+            target_mfu: None,
             warnings: vec![],
         };
         let mut a = Analyzer::new(cfg, SpecDb::builtin());

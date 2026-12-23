@@ -227,6 +227,10 @@ impl NvmlBackend {
                     .or_else(|_| device.power_management_limit())
                     .ok()
                     .map(|mw| mw as f32 / 1000.0),
+                power_limit_default_w: device
+                    .power_management_limit_default()
+                    .ok()
+                    .map(|mw| mw as f32 / 1000.0),
                 throttle,
             });
         }

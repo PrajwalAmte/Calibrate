@@ -352,10 +352,14 @@ fn bar(label: &str, pct: f32, color: Color) -> Line<'static> {
 }
 
 fn render_hardware(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
-    let throttled = snap
-        .gpus
-        .iter()
-        .any(|g| g.throttle.is_some_and(|t| t.any()));
+    let throttled = snap.gpus.iter().any(|g| match g.throttle {
+        // Normal under heavy load when the limit is the card's own.
+        Some(t) if t.power_cap => {
+            t.thermal() || t.hw_slowdown || g.power_limit().is_none_or(|p| p.lowered())
+        }
+        Some(t) => t.any(),
+        None => false,
+    });
     let first = snap.gpus.first();
     let line1 = match first {
         Some(g) => {
@@ -380,10 +384,14 @@ fn render_hardware(f: &mut Frame, area: Rect, snap: &SessionSnapshot) {
                 }
             };
             format!(
-                "  Temp {}  •  Power {} / {}  •  Clock {}  •  Throttle: {}",
+                "  Temp {}  •  Power {} / {}{}  •  Clock {}  •  Throttle: {}",
                 fmt_temp(g.temperature_c),
                 fmt_watts(g.power_w),
                 fmt_watts(g.power_limit_w),
+                g.power_limit()
+                    .filter(|p| p.lowered())
+                    .map(|p| format!(" (default {:.0} W)", p.default_w))
+                    .unwrap_or_default(),
                 fmt_opt(g.clock_pct_of_boost, |c| format!("{c:.0}% of boost")),
                 throttle
             )

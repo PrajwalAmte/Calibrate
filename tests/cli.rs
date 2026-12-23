@@ -726,6 +726,53 @@ fn impossible_declared_flops_fall_back_to_counters_with_a_warning() {
     assert!(s["warnings"].to_string().contains("mixture-of-experts"));
 }
 
+#[test]
+fn a_healthy_card_at_its_power_limit_is_left_alone() {
+    // Regression: reported as "GPU is power capped".
+    let s = replayed("healthy_at_power_limit.jsonl");
+    assert_eq!(s["bottleneck"], "none");
+    assert!(!s["warnings"].to_string().contains("Power limit"));
+}
+
+#[test]
+fn a_lowered_power_limit_is_reported() {
+    // Regression: "none", with nothing said about the 525 W.
+    let s = replayed("power_limit_lowered.jsonl");
+    assert_eq!(s["bottleneck"], "power_capped");
+    assert_eq!(s["gpus"][0]["power_limit_default_w"], 700.0);
+    let title = s["recommendation"]["title"].as_str().unwrap();
+    assert!(title.contains("525 W of 700 W"), "{title}");
+    assert!(s["warnings"]
+        .to_string()
+        .contains("75% of the card's default"));
+}
+
+#[test]
+fn the_target_fits_the_gpu_unless_the_user_sets_one() {
+    let s = replayed("good_job_l40s.jsonl");
+    assert_eq!(
+        (&s["target_mfu_pct"], &s["target_mfu_source"]),
+        (&31.0.into(), &"gpu".into())
+    );
+    assert_eq!(s["bottleneck"], "none", "35 % is good on an L40S");
+    let out = Env::new()
+        .cmd()
+        .args([
+            "watch",
+            "--target-mfu",
+            "45",
+            "--output",
+            "json",
+            "--replay",
+        ])
+        .arg(fixture("good_job_l40s.jsonl"))
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    assert!(text.contains(r#""target_mfu_pct":45.0,"target_mfu_source":"user""#));
+    assert!(text.contains("below_target_mfu"));
+}
+
 /// A recording whose throughput is `tps` tokens per second.
 fn recording(env: &Env, name: &str, tps: u32) -> PathBuf {
     let path = env.home.path().join(name);

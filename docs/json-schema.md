@@ -47,6 +47,7 @@ One `{"event":"snapshot", ...}` per sample tick, then one
               "dram_active_pct": 31.0, "sm_clock_mhz": 1980, "clock_pct_of_boost": 108.2,
               "vram_used_mib": 61234, "vram_total_mib": 81559, "peak_vram_mib": 62001,
               "temperature_c": 61.0, "power_w": 612.0, "power_limit_w": 700.0,
+              "power_limit_default_w": 700.0,                              // null if not reported
               "throttle": { "hw_thermal": false, "sw_thermal": false,
                             "power_cap": false, "hw_slowdown": false },  // null if not reported (macOS)
               "vram_growing": false } ],
@@ -60,6 +61,7 @@ One `{"event":"snapshot", ...}` per sample tick, then one
   "gpu_divergent": false,
   "vram_growing": false,
   "target_mfu_pct": 45.0,
+  "target_mfu_source": "default",    // user | gpu (lowered for these GPUs) | default
   "ticks_observed": 20,
   "warnings": []
 }

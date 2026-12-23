@@ -267,6 +267,7 @@ impl AppleBackend {
                 temperature_c: None,
                 power_w: None,
                 power_limit_w: None,
+                power_limit_default_w: None,
                 throttle: None,
             })
             .collect()

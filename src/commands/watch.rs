@@ -25,7 +25,8 @@ use crate::session::state::{new_snapshot_channel, SessionSnapshot};
 #[derive(Debug, Clone)]
 pub struct WatchSettings {
     pub interval: Duration,
-    pub target_mfu: f32,
+    /// `None`: chosen for the GPUs in use.
+    pub target_mfu: Option<f32>,
     pub cost_per_hour: Option<f64>,
     pub metrics_source: MetricsSource,
     pub prometheus_listen: Option<String>,
@@ -39,9 +40,9 @@ pub fn resolve_settings(args: &WatchArgs) -> Result<WatchSettings> {
     if !interval.is_finite() || !(0.1..=3600.0).contains(&interval) {
         bail!("watch interval must be between 0.1 and 3600 seconds (got {interval})");
     }
-    let target_mfu = args.target_mfu.or(file.target_mfu).unwrap_or(45.0);
-    if !(target_mfu > 0.0 && target_mfu <= 100.0) {
-        bail!("target_mfu must be in (0, 100] (got {target_mfu})");
+    let target_mfu = args.target_mfu.or(file.target_mfu);
+    if let Some(t) = target_mfu.filter(|t| !(*t > 0.0 && *t <= 100.0)) {
+        bail!("target_mfu must be in (0, 100] (got {t})");
     }
     let cost_per_hour = args.cost_per_hour.or(file.cost_per_hour);
     if cost_per_hour.is_some_and(|c| !c.is_finite() || c < 0.0) {

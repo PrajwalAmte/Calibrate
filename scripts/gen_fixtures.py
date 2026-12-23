@@ -24,15 +24,17 @@ def header(source="nvml-gpm", scope="process"):
 
 def gpu(index=0, name="NVIDIA H100 80GB HBM3", util=95.0, tensor=None, sm=None,
         clock=1830, vram=60000, total=81559, temp=62.0, power=550.0, limit=700.0,
-        mem=40.0, throttle=None):
+        mem=40.0, throttle=None, default_limit=None):
     prof = None
     if tensor is not None or sm is not None:
         prof = {"source": "gpm", "sm_active_pct": sm, "sm_occupancy_pct": 35.0,
                 "tensor_active_pct": tensor, "dram_active_pct": mem}
+    # Traces from before calibrate read the default limit do not have it.
+    default = {} if default_limit is None else {"power_limit_default_w": default_limit}
     return {"index": index, "name": name, "util_pct": util, "prof": prof,
             "sm_clock_mhz": clock, "sm_clock_max_mhz": 1980, "vram_used_mib": vram,
             "vram_total_mib": total, "mem_util_pct": mem, "temperature_c": temp,
-            "power_w": power, "power_limit_w": limit,
+            "power_w": power, "power_limit_w": limit, **default,
             "throttle": throttle or {"hw_thermal": False, "sw_thermal": False,
                                      "power_cap": False, "hw_slowdown": False}}
 
@@ -142,6 +144,26 @@ def main():
     write("overdeclared_flops.jsonl", header(), [
         hooked(i, [step(20 + i, T0 + i * 2000, 2.0, 0.01, 2.0)],
                util=95, tensor=20, sm=90)
+        for i in range(40)])
+
+    capped = {"hw_thermal": False, "sw_thermal": False, "power_cap": True, "hw_slowdown": False}
+
+    # Healthy H100 under heavy load: at its own power limit, clock below boost.
+    write("healthy_at_power_limit.jsonl", header(), [
+        tick(i, [gpu(util=99, tensor=85, sm=97, clock=1360, power=699, default_limit=700.0,
+                     throttle=capped)])
+        for i in range(40)])
+
+    # The host lowered the power limit to 525 W. The clock is still fine.
+    write("power_limit_lowered.jsonl", header(), [
+        tick(i, [gpu(util=99, tensor=55, sm=95, clock=1812, power=511, limit=525.0,
+                     default_limit=700.0, throttle=capped)])
+        for i in range(40)])
+
+    # A good job on an L40S, which cannot reach 45 % of its peak in training.
+    write("good_job_l40s.jsonl", header(source="dcgm"), [
+        tick(i, [gpu(name="NVIDIA L40S", util=98, tensor=40, sm=92, clock=2200, total=46068,
+                     vram=30000, power=330, limit=350.0, default_limit=350.0)])
         for i in range(40)])
 
     print("wrote fixtures to", os.path.normpath(OUT))

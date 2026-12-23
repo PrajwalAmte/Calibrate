@@ -41,6 +41,45 @@ table uses the FP32-accumulate figure because that is what mixed-precision
 training uses. Unknown GPUs get no peak (TFLOPS shown as unknown) rather than
 an invented one; `calibrate diagnose` flags them.
 
+## Target MFU
+
+The target decides what counts as "below target" and as waste. Set it with
+`--target-mfu` or in the config file; `target_mfu_source` is then `user`.
+Otherwise it is two thirds of what a healthy card holds in a pure BF16 matrix
+multiply, and at most 45 %. When that lowers it, `target_mfu_source` is `gpu`.
+
+Cards differ this much because most cannot hold their boost clock within their
+power limit. No training job beats a pure matrix multiply, so a fixed 45 % would
+report waste on some cards that nobody can remove.
+
+| GPU | Peak TFLOPS | Sustained | Share | Default target |
+|---|---|---|---|---|
+| T4 | 65 | 17.5 ² | 27 % | 18 % |
+| L4 | 121 | 53 ² | 44 % | 29 % |
+| L40S | 362 | 170 ¹ | 47 % | 31 % |
+| H100 PCIe | 756 | 360 ² | 48 % | 32 % |
+| A10G | 125 | 68.5 ² | 55 % | 37 % |
+| H200 | 989 | 660 ¹ | 67 % | 44 % |
+| H100 SXM | 989 | 680 ¹ | 69 % | 45 % |
+| A40 | 149.7 | 107 ¹ | 71 % | 45 % |
+| A100 PCIe | 312 | 225 ² | 72 % | 45 % |
+| A100 SXM | 312 | 260 ¹ | 83 % | 45 % |
+| RTX 4090 | 165.2 | 160 ¹ | 97 % | 45 % |
+| RTX 5090 | 209.5 | 205 ¹ | 98 % | 45 % |
+
+¹ [tokenwatt-check](https://github.com/tokenwatt/tokenwatt-check), measured on
+one to three machines where it gives the number. ² Midpoint of the lowest and
+highest reading in [Slynko et al., GPGPU
+'26](https://doi.org/10.1145/3818671.3818674), 254 to 1,170 readings each
+(FP16). A100 PCIe is the 80 GB model; the 40 GB one was about 15 % slower there
+and shares the entry. Where both have a card (H100 SXM, H200, A100 SXM), they
+agree within 3 %. Results depend on the test: [another
+one](https://github.com/stas00/ml-engineering/tree/master/compute/accelerator)
+sustains 786 TFLOPS on an H100 SXM. The study's H100 NVL readings are not used:
+they come from one provider and are below its H100 PCIe ones, although the NVL
+is the faster card. GPUs that are not listed keep 45 %. Jobs on several kinds of
+GPU get the average, weighted by peak.
+
 ## Time breakdown
 
 | `breakdown.source` | Meaning |
@@ -86,19 +125,38 @@ to crashes and restarts is not included.
 Checked in this order; the first match is reported with one recommendation:
 
 `warming_up` → `no_gpu_metrics` → `no_gpu_activity` → `thermal_throttle` →
-`power_capped` (power-cap reason **and** clock < 90 % of boost) →
+`power_capped` (clock < 90 % of boost with a power cap that is not normal, see
+[power limit](#power-limit)) →
 `hardware_slowdown` → `gpu_imbalance` (busy spread > 20 ppt) →
 `time_outside_steps` (> 20 % of wall-clock time, and more than data wait) →
 `data_loader` (wait > 15 %) → `sync_stall` (> 10 %) → `memory_bound` (> 15 %, or
 on average with the hook) → `idle_in_steps` (hook only: GPU busy < 50 % although
 batches arrive on time) →
 `optimizer_heavy` (> 20 %, instrumented only) → `clock_underspeed` (busy > 50 %,
-clock < 85 % of boost, no throttle reason) → `erratic_steps` (see below)
+clock < 85 % of boost, no throttle reason) → `power_capped` (lowered power limit
+in effect, clock still fine) → `erratic_steps` (see below)
 → `below_target_mfu` → `unverified` (only a busy-time bound, and it is above
 target) → `none`.
 
 Expected MFU gains are only quoted where they follow from measurement: removing
 a measured input-pipeline wait of fraction *w* raises throughput by 1/(1−*w*).
+
+## Power limit
+
+Heavy work pulls every healthy card to its power limit, and its clock well below
+boost: an H100 SXM holds about 1,360 of 1,830 MHz in a pure matrix multiply. A
+power cap is therefore only a finding when
+
+* the limit in force is more than 5 % below the card's default
+  (`power_limit_w` and `power_limit_default_w`), which the owner of a rented
+  machine can do without telling you, or
+* the clock is more than 15 % below what a healthy card holds in that test (below
+  40 % of boost for cards without a measurement), or
+* the driver does not report the default limit, so it cannot be judged.
+
+A lowered limit is also listed in `warnings`, whatever the main finding is. It
+does not always cost much: the loss depends on how close the job gets to the
+limit.
 
 ## Other signals
 

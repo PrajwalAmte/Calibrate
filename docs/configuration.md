@@ -19,7 +19,7 @@ specs_url = "https://raw.githubusercontent.com/PrajwalAmte/Calibrate/main/assets
 [watch]
 interval = 2.0
 cost_per_hour = 23.92
-target_mfu = 45.0
+target_mfu = 45.0            # leave out to use what your GPUs can reach
 metrics_source = "auto"      # auto | gpm | dcgm | nvml
 prometheus_listen = "0.0.0.0:9400"
 otlp_endpoint = "http://otel-collector:4318"

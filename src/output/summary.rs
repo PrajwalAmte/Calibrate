@@ -1,6 +1,6 @@
 use crate::metrics::breakdown::BreakdownSource;
 use crate::metrics::units::{fmt_hms, fmt_mib, fmt_opt, fmt_pct, fmt_temp, fmt_usd};
-use crate::session::state::SessionSnapshot;
+use crate::session::state::{SessionSnapshot, TargetSource};
 
 fn terminal_width() -> usize {
     ratatui::crossterm::terminal::size()
@@ -54,11 +54,16 @@ impl SummaryReport {
         ));
         let bound = if s.mfu.upper_bound { "≤ " } else { "" };
         line(format!(
-            "  {:<17}: {}{}  (target ≥{:.0}%)",
+            "  {:<17}: {}{}  (target ≥{:.0}%{})",
             s.mfu.source.label(),
             bound,
             fmt_pct(s.mfu.mfu_pct),
-            s.target_mfu_pct
+            s.target_mfu_pct,
+            if s.target_mfu_source == TargetSource::Gpu {
+                " for this GPU"
+            } else {
+                ""
+            }
         ));
         if let Some(p) = &s.mfu_percentiles {
             line(format!(

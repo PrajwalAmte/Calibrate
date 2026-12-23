@@ -363,7 +363,7 @@ fn analyse_trace(path: &Path, options: TraceOptions) -> Result<Vec<Snapshot>> {
             metrics_source: header.metrics_source,
             scope: header.scope,
             cost_per_hour: options.cost_per_hour,
-            target_mfu: options.target_mfu.unwrap_or(45.0),
+            target_mfu: options.target_mfu,
             warnings: Vec::new(),
         },
         crate::gpu_specs::SpecDb::load(),

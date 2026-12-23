@@ -201,7 +201,7 @@ Target (exactly one):
 Options (combine freely with any target):
   -c, --cost-per-hour <USD>    Dollar cost of running below target
   -i, --interval <SECS>        0.1 – 3600 [default: 2]
-      --target-mfu <PCT>       [default: 45]
+      --target-mfu <PCT>       [default: 45, less on GPUs that cannot reach it]
       --duration <SECS>        Stop automatically
   -o, --output <FORMAT>        terminal | json | none
       --metrics-source <SRC>   auto | gpm | dcgm | nvml

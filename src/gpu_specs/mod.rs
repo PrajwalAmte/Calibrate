@@ -26,11 +26,50 @@ pub struct GpuSpec {
     pub vram_gib: u32,
     /// Boost clock in MHz — the clock at which `bf16_tflops` is specified.
     pub boost_clock_mhz: u32,
+    /// BF16 matrix-multiply rate a healthy card holds at its default power
+    /// limit. Sources are in docs/metrics.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sustained_bf16_tflops: Option<f64>,
+    /// SM clock during that test. Lighter work runs at a higher clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sustained_clock_mhz: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
 
+/// MFU target where nothing better is known about the card.
+pub const DEFAULT_TARGET_PCT: f64 = 45.0;
+/// Share of the sustained rate a good training job can be expected to reach.
+/// It leaves the target of an H100 at 45 %.
+const TARGET_OF_SUSTAINED: f64 = 2.0 / 3.0;
+
 impl GpuSpec {
+    /// The MFU a good training job reaches on this card, in percent of peak.
+    ///
+    /// Power-limited cards cannot hold their boost clock: an L40S sustains
+    /// 47 % of its peak in a pure matrix multiply, so 45 % is out of reach for
+    /// training. The target is only ever lowered, never raised.
+    pub fn default_target_pct(&self) -> f64 {
+        self.sustained_bf16_tflops
+            .map(|s| s / self.bf16_tflops)
+            .filter(|share| *share > 0.0 && *share <= 1.0)
+            .map_or(DEFAULT_TARGET_PCT, |share| {
+                (share * TARGET_OF_SUSTAINED * 100.0).min(DEFAULT_TARGET_PCT)
+            })
+    }
+
+    /// The lowest clock, in percent of boost, that is normal for a healthy
+    /// card at its default power limit.
+    pub fn lowest_normal_clock_pct(&self) -> f32 {
+        match self.sustained_clock_mhz {
+            Some(c) if self.boost_clock_mhz > 0 => {
+                0.85 * c as f32 / self.boost_clock_mhz as f32 * 100.0
+            }
+            // Below every card measured so far (L40S: 48 %).
+            _ => 40.0,
+        }
+    }
+
     fn is_valid(&self) -> bool {
         !self.name.trim().is_empty()
             && self.bf16_tflops.is_finite()
@@ -100,14 +139,18 @@ impl SpecDb {
                 .iter_mut()
                 .find(|(s, _)| s.name.eq_ignore_ascii_case(&spec.name))
             {
-                // Remote values win, but never lose aliases this build knows
-                // about (an older remote file may predate them).
+                // Remote values win, but never lose aliases or measurements this
+                // build knows about (an older remote file may predate them).
                 let mut spec = spec;
                 for a in &slot.0.aliases {
                     if !spec.aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
                         spec.aliases.push(a.clone());
                     }
                 }
+                let known = &slot.0;
+                spec.sustained_bf16_tflops =
+                    spec.sustained_bf16_tflops.or(known.sustained_bf16_tflops);
+                spec.sustained_clock_mhz = spec.sustained_clock_mhz.or(known.sustained_clock_mhz);
                 *slot = (spec, SpecSource::Remote);
             } else {
                 self.entries.push((spec, SpecSource::Remote));
@@ -131,6 +174,8 @@ impl SpecDb {
                     fp32_tflops: 0.0,
                     vram_gib: 0,
                     boost_clock_mhz: 0,
+                    sustained_bf16_tflops: None,
+                    sustained_clock_mhz: None,
                     notes: None,
                 },
                 source: SpecSource::Unknown,
@@ -344,6 +389,32 @@ mod tests {
     }
 
     #[test]
+    fn targets_are_within_reach_of_each_card() {
+        // Regression: every card had a 45 % target. The best of 939 T4
+        // measurements reached 30 % of peak in a pure matrix multiply.
+        for (name, target) in [
+            ("Tesla T4", 18.0),
+            ("NVIDIA L4", 29.0),
+            ("NVIDIA L40S", 31.0),
+            ("NVIDIA H100 PCIe", 32.0),
+            ("NVIDIA A10G", 37.0),
+            ("NVIDIA H200", 44.0),
+            ("NVIDIA H100 80GB HBM3", 45.0),
+            ("NVIDIA A100-SXM4-80GB", 45.0),
+            // Reaches 97 % of its peak: the target must not go up.
+            ("NVIDIA GeForce RTX 4090", 45.0),
+            // Never measured.
+            ("NVIDIA GeForce RTX 3090", 45.0),
+        ] {
+            let got = db().resolve(name).spec.default_target_pct();
+            assert_eq!(got.round(), target, "{name}: {got}");
+        }
+        let mut nonsense = db().resolve("Tesla T4").spec;
+        nonsense.sustained_bf16_tflops = Some(9999.0);
+        assert_eq!(nonsense.default_target_pct(), DEFAULT_TARGET_PCT);
+    }
+
+    #[test]
     fn unknown_gpu_is_flagged_not_invented() {
         let r = db().resolve("NVIDIA Quantum Flux 9000");
         assert_eq!(r.source, SpecSource::Unknown);
@@ -363,6 +434,8 @@ mod tests {
                 fp32_tflops: 82.6,
                 vram_gib: 24,
                 boost_clock_mhz: 2520,
+                sustained_bf16_tflops: None,
+                sustained_clock_mhz: None,
                 notes: None,
             },
             GpuSpec {
@@ -372,11 +445,14 @@ mod tests {
                 fp32_tflops: 1.0,
                 vram_gib: 1,
                 boost_clock_mhz: 1,
+                sustained_bf16_tflops: None,
+                sustained_clock_mhz: None,
                 notes: None,
             },
         ]);
         let r = db.resolve("NVIDIA GeForce RTX 4090");
         assert_eq!(r.source, SpecSource::Remote);
+        assert_eq!(r.spec.sustained_bf16_tflops, Some(160.0), "kept");
         // An older remote entry without aliases must not drop built-in ones.
         let mut db2 = SpecDb::builtin();
         let mut v100 = db2.resolve("V100 PCIe").spec;

@@ -57,7 +57,7 @@ readings are omitted, never exported as 0.
 | `calibrate_mfu_ratio` | gauge | `source, upper_bound` | MFU 0–1 |
 | `calibrate_achieved_tflops` | gauge | `source` | |
 | `calibrate_peak_tflops` | gauge | | combined peak of GPUs in use |
-| `calibrate_target_mfu_ratio` | gauge | | |
+| `calibrate_target_mfu_ratio` | gauge | | as configured, else [set for the GPUs in use](metrics.md#target-mfu) |
 | `calibrate_process_cpu_cores` | gauge | | process-tree CPU in cores |
 | `calibrate_gpu_utilization_ratio` | gauge | `gpu, gpu_name` | kernel-busy time |
 | `calibrate_gpu_sm_active_ratio` | gauge | `gpu, gpu_name` | GPM/DCGM |
@@ -66,7 +66,7 @@ readings are omitted, never exported as 0.
 | `calibrate_gpu_sm_clock_hertz` | gauge | `gpu, gpu_name` | |
 | `calibrate_gpu_memory_used_bytes` / `_total_bytes` | gauge | `gpu, gpu_name` | |
 | `calibrate_gpu_temperature_celsius` | gauge | `gpu, gpu_name` | |
-| `calibrate_gpu_power_watts` / `_power_limit_watts` | gauge | `gpu, gpu_name` | |
+| `calibrate_gpu_power_watts` / `_power_limit_watts` / `_power_limit_default_watts` | gauge | `gpu, gpu_name` | |
 | `calibrate_gpu_throttle` | gauge | `gpu, gpu_name, reason` | 1 when active |
 | `calibrate_gpu_memory_growing` | gauge | `gpu, gpu_name` | leak signal |
 | `calibrate_time_breakdown_ratio` | gauge | `phase, source` | |

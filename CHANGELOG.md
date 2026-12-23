@@ -3,6 +3,30 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
+## [Unreleased]
+
+### Changed
+
+- The default MFU target fits the GPU: two thirds of what a healthy card holds in
+  a pure matrix multiply, at most 45 %. It is lower on T4 (18 %), L4 (29 %), L40S
+  (31 %), H100 PCIe (32 %), A10G (37 %) and H200 (44 %), and unchanged elsewhere.
+  45 % was out of reach for a T4, so a perfect job still showed at least a third
+  of its cost as waste. Reported waste drops on these cards; `--target-mfu 45`
+  brings the old figures back. JSON adds `target_mfu_source`.
+
+### Added
+
+- A power limit below the card's default is reported, as a warning and, when
+  nothing worse is found, as the main finding. A rented H100 limited to 525 W of
+  700 W used to show no problem at all. JSON adds `gpus[].power_limit_default_w`,
+  metrics add `calibrate_gpu_power_limit_default_watts`.
+
+### Fixed
+
+- Healthy cards were reported as "power capped" under heavy load, which pulls
+  every card to its power limit. It is now a finding only when the limit was
+  lowered or the clock drops further than on a healthy card.
+
 ## [0.3.2]
 
 ### Fixed

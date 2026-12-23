@@ -10,8 +10,8 @@ use tracing::{info, warn};
 
 use crate::analysis::bottleneck::{BottleneckDetector, DetectInput};
 use crate::analysis::recommendations::{Accelerator, RecContext, RecommendationEngine};
-use crate::collectors::{GpuScope, ProfMetrics, Tick};
-use crate::gpu_specs::{ResolvedSpec, SpecDb};
+use crate::collectors::{GpuSample, GpuScope, PowerLimit, ProfMetrics, Tick};
+use crate::gpu_specs::{ResolvedSpec, SpecDb, DEFAULT_TARGET_PCT};
 use crate::metrics::breakdown::BreakdownSource;
 use crate::metrics::mfu::{MfuEstimate, MfuSource};
 use crate::metrics::timeline::Timeline;
@@ -19,7 +19,7 @@ use crate::metrics::window::{TickWindow, MIN_RELIABLE_SAMPLES};
 use crate::metrics::{breakdown, mfu, steps};
 use crate::session::state::{
     CostImpact, GpuStatus, MfuPercentiles, SessionSnapshot, SnapshotSender, TargetInfo,
-    SCHEMA_VERSION,
+    TargetSource, SCHEMA_VERSION,
 };
 
 /// Typestate markers for `MonitoringSession`.
@@ -38,7 +38,8 @@ pub struct SessionConfig {
     pub metrics_source: String,
     pub scope: GpuScope,
     pub cost_per_hour: Option<f64>,
-    pub target_mfu: f32,
+    /// `None`: what the GPUs in use can be expected to reach.
+    pub target_mfu: Option<f32>,
     pub warnings: Vec<String>,
 }
 
@@ -69,6 +70,7 @@ pub struct Analyzer {
     specs: HashMap<String, ResolvedSpec>,
     window: TickWindow,
     timeline: Timeline,
+    target: (f32, TargetSource),
     first_ts: Option<u64>,
     last_ts: Option<u64>,
     ticks: u64,
@@ -87,12 +89,17 @@ pub struct Analyzer {
 
 impl Analyzer {
     pub fn new(cfg: SessionConfig, specs_db: SpecDb) -> Self {
+        let target = match cfg.target_mfu {
+            Some(t) => (t, TargetSource::User),
+            None => (DEFAULT_TARGET_PCT as f32, TargetSource::Default),
+        };
         Self {
             cfg,
             specs_db,
             specs: HashMap::new(),
             window: TickWindow::new(),
             timeline: Timeline::default(),
+            target,
             first_ts: None,
             last_ts: None,
             ticks: 0,
@@ -140,6 +147,10 @@ impl Analyzer {
         for s in &tick.steps {
             self.timeline.record(s);
         }
+        // Kept when the job lets go of its GPUs at the end.
+        if self.cfg.target_mfu.is_none() && !tick.gpus.is_empty() {
+            self.target = self.target_for(&tick.gpus);
+        }
         self.window.push(tick);
 
         let elapsed = self.elapsed_secs();
@@ -176,6 +187,17 @@ impl Analyzer {
         let clock_pct =
             (!clocks.is_empty()).then(|| clocks.iter().sum::<f32>() / clocks.len() as f32);
 
+        let (target_mfu, target_mfu_source) = self.target;
+        let capped: Vec<&GpuSample> = latest
+            .gpus
+            .iter()
+            .filter(|g| g.throttle.is_some_and(|t| t.power_cap))
+            .collect();
+        let power_limit = capped
+            .iter()
+            .filter_map(|g| g.power_limit())
+            .min_by(|a, b| a.share().total_cmp(&b.share()));
+
         let detect = DetectInput {
             mfu: &est,
             breakdown: &bd,
@@ -185,10 +207,11 @@ impl Analyzer {
                 .gpus
                 .iter()
                 .any(|g| g.throttle.is_some_and(|t| t.thermal())),
-            power_cap: latest
-                .gpus
+            power_cap: !capped.is_empty(),
+            power_cap_normal: capped.iter().all(|g| self.power_cap_is_normal(g)),
+            power_limit_lowered: capped
                 .iter()
-                .any(|g| g.throttle.is_some_and(|t| t.power_cap)),
+                .any(|g| g.power_limit().is_some_and(|p| p.lowered())),
             hw_slowdown: latest
                 .gpus
                 .iter()
@@ -199,7 +222,7 @@ impl Analyzer {
             memory_bound,
             outside_steps_pct: wall_clock.as_ref().map(|w| w.outside_steps_pct()),
             gpu_divergence_ppt: divergence,
-            target_mfu: self.cfg.target_mfu,
+            target_mfu,
             samples: self.window.len(),
         };
         let bottleneck = BottleneckDetector::detect(&detect);
@@ -211,7 +234,8 @@ impl Analyzer {
                 mfu_pct: est.mfu_pct,
                 data_wait_pct: bd.data_wait_pct,
                 split_measured: bd.source == BreakdownSource::Instrumented,
-                target_mfu: self.cfg.target_mfu,
+                target_mfu,
+                power_limit,
                 // Steps outlive the connection when the job is shutting down.
                 hook_active: !latest.hook_peers.is_empty() || step_stats.is_some(),
                 steps: step_stats.as_ref(),
@@ -220,7 +244,7 @@ impl Analyzer {
         );
 
         let cost = self.cfg.cost_per_hour.map(|cph| {
-            let target = self.cfg.target_mfu as f64;
+            let target = target_mfu as f64;
             let waste_ratio = match est.mfu_pct {
                 Some(m) => ((target - m as f64) / target).clamp(0.0, 1.0),
                 // No GPU in use at all → everything is waste; unknown → assume none.
@@ -257,6 +281,7 @@ impl Analyzer {
             }
         }
         warnings.dedup();
+        warnings.extend(lowered_power_warning(&gpus));
         if let Some(pct) = est.rejected_declared_pct {
             warnings.push(format!(
                 "The training hook declares {:.1}× the FLOPs these GPUs can do, so its FLOPs are \
@@ -295,10 +320,45 @@ impl Analyzer {
             cost,
             gpu_divergent: divergence.is_some_and(|d| d > 20.0),
             gpu_divergence_ppt: divergence,
-            target_mfu_pct: self.cfg.target_mfu,
+            target_mfu_pct: target_mfu,
+            target_mfu_source,
             ticks_observed: self.ticks,
             warnings,
         }
+    }
+
+    /// The default target for these GPUs, weighted by their peak like MFU is.
+    fn target_for(&self, gpus: &[GpuSample]) -> (f32, TargetSource) {
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for r in gpus.iter().filter_map(|g| self.specs.get(&g.name)) {
+            weighted += r.spec.default_target_pct() * r.spec.bf16_tflops;
+            total += r.spec.bf16_tflops;
+        }
+        let default = DEFAULT_TARGET_PCT as f32;
+        let target = if total > 0.0 {
+            (weighted / total).round() as f32
+        } else {
+            default
+        };
+        if target < default {
+            (target, TargetSource::Gpu)
+        } else {
+            (default, TargetSource::Default)
+        }
+    }
+
+    /// Heavy work pulls every healthy card to its power limit and its clock
+    /// well below boost. That is only a problem when the limit was lowered or
+    /// the clock drops further than it should.
+    fn power_cap_is_normal(&self, g: &GpuSample) -> bool {
+        let spec = self.specs.get(&g.name).filter(|r| r.known());
+        let clock_ok = match (g.sm_clock_mhz, spec) {
+            (Some(c), Some(r)) => {
+                c as f32 / r.spec.boost_clock_mhz as f32 * 100.0 >= r.spec.lowest_normal_clock_pct()
+            }
+            _ => true,
+        };
+        clock_ok && g.power_limit().is_some_and(|p| !p.lowered())
     }
 
     /// Add to the session's percentiles and peak. A better source (the hook's
@@ -365,6 +425,7 @@ impl Analyzer {
                     temperature_c: g.temperature_c,
                     power_w: g.power_w,
                     power_limit_w: g.power_limit_w,
+                    power_limit_default_w: g.power_limit_default_w,
                     throttle: g.throttle,
                     vram_growing: growing,
                 }
@@ -373,6 +434,28 @@ impl Analyzer {
         out.sort_by_key(|g| g.index);
         out
     }
+}
+
+/// Said even while something else is the main finding, because a lowered limit
+/// is invisible from inside the training job.
+fn lowered_power_warning(gpus: &[GpuStatus]) -> Option<String> {
+    let lowered: Vec<(u32, PowerLimit)> = gpus
+        .iter()
+        .filter_map(|g| Some((g.index, g.power_limit()?)))
+        .filter(|(_, p)| p.lowered())
+        .collect();
+    let worst = lowered
+        .iter()
+        .map(|(_, p)| p)
+        .min_by(|a, b| a.share().total_cmp(&b.share()))?;
+    let list: Vec<String> = lowered.iter().map(|(i, _)| i.to_string()).collect();
+    Some(format!(
+        "Power limit lowered on GPU {}: {:.0} W, {:.0}% of the card's default {:.0} W",
+        list.join(", "),
+        worst.enforced_w,
+        worst.share() * 100.0,
+        worst.default_w
+    ))
 }
 
 /// Sustained growth: the last `LEAK_TICKS` readings never decrease, most of
@@ -517,7 +600,7 @@ mod tests {
             metrics_source: "nvml".into(),
             scope: GpuScope::Process,
             cost_per_hour: cost,
-            target_mfu: 45.0,
+            target_mfu: None,
             warnings: vec![],
         }
     }
@@ -569,6 +652,109 @@ mod tests {
         assert!((c.spent_usd - 1.0).abs() < 1e-6, "1000 s at $3.6/h");
         assert!((c.wasted_usd - 1.0).abs() < 1e-6);
         assert!(c.is_lower_bound);
+    }
+
+    #[test]
+    fn the_target_follows_the_gpus_unless_set() {
+        let gpu_named = |i, name: &str| {
+            let mut g = named(i, 90.0);
+            g.name = name.into();
+            g
+        };
+        let run = |target, gpus: Vec<GpuSample>| {
+            let mut c = cfg(None);
+            c.target_mfu = target;
+            let mut a = Analyzer::new(c, SpecDb::builtin());
+            a.ingest(tick(0, gpus, Some(100.0)));
+            // The job has ended and released its GPUs.
+            let s = a.ingest(tick(1000, vec![], Some(0.0)));
+            (s.target_mfu_pct, s.target_mfu_source)
+        };
+        let l40s = || gpu_named(0, "NVIDIA L40S");
+        assert_eq!(run(None, vec![l40s()]), (31.0, TargetSource::Gpu));
+        assert_eq!(run(Some(45.0), vec![l40s()]), (45.0, TargetSource::User));
+        let h100 = "NVIDIA H100 80GB HBM3";
+        assert_eq!(
+            run(None, vec![gpu_named(0, h100)]),
+            (45.0, TargetSource::Default)
+        );
+        // (31.3 × 362 + 45 × 989) ÷ 1351
+        assert_eq!(run(None, vec![l40s(), gpu_named(1, h100)]).0, 41.0);
+        assert_eq!(
+            run(None, vec![gpu_named(0, "Mystery GPU")]),
+            (45.0, TargetSource::Default)
+        );
+        assert_eq!(run(None, vec![]), (45.0, TargetSource::Default));
+    }
+
+    #[test]
+    fn a_power_cap_is_judged_by_the_limit_and_the_clock() {
+        let run = |clock, limit, default, cap| {
+            let mut g = named(0, 99.0);
+            g.name = "NVIDIA H100 80GB HBM3".into();
+            g.sm_clock_mhz = Some(clock);
+            g.power_limit_w = Some(limit);
+            g.power_limit_default_w = default;
+            g.throttle = Some(crate::collectors::Throttle {
+                power_cap: cap,
+                ..Default::default()
+            });
+            let mut a = Analyzer::new(cfg(None), SpecDb::builtin());
+            for i in 0..5 {
+                a.ingest(tick(i * 1000, vec![g.clone()], Some(100.0)));
+            }
+            let s = a.ingest(tick(5000, vec![g], Some(100.0)));
+            (s.bottleneck, s.warnings.join("\n"))
+        };
+        // Regression: healthy, at full load.
+        let (b, w) = run(1360, 700.0, Some(700.0), true);
+        assert_ne!(b, Bottleneck::PowerCapped);
+        assert_ne!(b, Bottleneck::ClockUnderspeed);
+        assert_eq!(w, "");
+        // Regression: a host that lowered the limit was not mentioned.
+        let (b, w) = run(1812, 525.0, Some(700.0), true);
+        assert_eq!(b, Bottleneck::PowerCapped);
+        assert!(w.contains("GPU 0: 525 W, 75% of the card's default 700 W"));
+        // Lowered, but not what limits this job.
+        let (b, w) = run(1830, 525.0, Some(700.0), false);
+        assert_ne!(b, Bottleneck::PowerCapped);
+        assert!(w.contains("525 W"));
+        // Default limit, but far below what a healthy card holds.
+        assert_eq!(
+            run(787, 700.0, Some(700.0), true).0,
+            Bottleneck::PowerCapped
+        );
+        // Without the default (older drivers and traces) it stays a finding.
+        assert_eq!(run(1360, 700.0, None, true).0, Bottleneck::PowerCapped);
+    }
+
+    #[test]
+    fn power_advice_is_about_the_gpu_that_hits_its_limit() {
+        // GPU 0 is lowered but not limited by it. GPU 1 is at its default
+        // limit and far too slow: raising GPU 0's limit would not help.
+        let gpus: Vec<GpuSample> = [(0, 1830, 525.0, false), (1, 787, 700.0, true)]
+            .into_iter()
+            .map(|(i, clock, limit, power_cap)| {
+                let mut g = named(i, 99.0);
+                g.name = "NVIDIA H100 80GB HBM3".into();
+                g.sm_clock_mhz = Some(clock);
+                g.power_limit_w = Some(limit);
+                g.power_limit_default_w = Some(700.0);
+                g.throttle = Some(crate::collectors::Throttle {
+                    power_cap,
+                    ..Default::default()
+                });
+                g
+            })
+            .collect();
+        let mut a = Analyzer::new(cfg(None), SpecDb::builtin());
+        for i in 0..5 {
+            a.ingest(tick(i * 1000, gpus.clone(), Some(100.0)));
+        }
+        let s = a.ingest(tick(5000, gpus, Some(100.0)));
+        assert_eq!(s.bottleneck, Bottleneck::PowerCapped);
+        assert!(s.recommendation.action.contains("cooling"));
+        assert!(s.warnings.iter().any(|w| w.contains("on GPU 0: 525 W")));
     }
 
     #[test]

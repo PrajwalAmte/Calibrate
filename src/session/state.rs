@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::analysis::bottleneck::Bottleneck;
 use crate::analysis::recommendations::Recommendation;
-use crate::collectors::{GpuScope, Throttle};
+use crate::collectors::{GpuScope, PowerLimit, Throttle};
 use crate::metrics::breakdown::TimeBreakdown;
 use crate::metrics::mfu::MfuEstimate;
 use crate::metrics::steps::StepStats;
@@ -35,6 +35,17 @@ pub struct TargetInfo {
     pub hostname: String,
 }
 
+/// Where the MFU target came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetSource {
+    /// `--target-mfu` or the config file.
+    User,
+    /// Lowered to what the GPUs in use can reach.
+    Gpu,
+    Default,
+}
+
 /// Per-GPU state for the latest tick plus session peaks.
 #[derive(Debug, Clone, Serialize)]
 pub struct GpuStatus {
@@ -54,10 +65,17 @@ pub struct GpuStatus {
     pub temperature_c: Option<f32>,
     pub power_w: Option<f32>,
     pub power_limit_w: Option<f32>,
+    pub power_limit_default_w: Option<f32>,
     /// `null` when the platform does not report throttle reasons.
     pub throttle: Option<Throttle>,
     /// Sustained VRAM growth on this device — possible leak.
     pub vram_growing: bool,
+}
+
+impl GpuStatus {
+    pub fn power_limit(&self) -> Option<PowerLimit> {
+        PowerLimit::new(self.power_limit_w, self.power_limit_default_w)
+    }
 }
 
 /// Cost of running below target.
@@ -108,6 +126,7 @@ pub struct SessionSnapshot {
     pub gpu_divergent: bool,
     pub vram_growing: bool,
     pub target_mfu_pct: f32,
+    pub target_mfu_source: TargetSource,
     pub ticks_observed: u64,
     pub warnings: Vec<String>,
 }
