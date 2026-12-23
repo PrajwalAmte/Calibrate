@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use serde_json::Value;
 
 use crate::plan::{AvailabilityStatus, GpuListing, ListingFlag};
 
@@ -9,26 +10,59 @@ const ENDPOINT: &str = "https://console.vast.ai/api/v0/bundles/";
 /// Offers below this reliability score are excluded.
 const MIN_RELIABILITY: f64 = 0.90;
 
+/// A reply holds at most 64 offers, cheapest first, so one request only ever
+/// shows small cards. Ask again for each class of card, by memory in MB.
+const MIN_GPU_RAM_MB: [u32; 4] = [0, 23_000, 39_000, 79_000];
+
 pub async fn fetch_listings() -> Result<Vec<GpuListing>> {
-    let client = crate::net::client(None)?;
+    let requests = MIN_GPU_RAM_MB.into_iter().map(fetch_offers).collect();
+    parse(&merge(super::futures_join(requests).await)?)
+}
+
+async fn fetch_offers(min_gpu_ram_mb: u32) -> Result<Value> {
     let query = serde_json::json!({
         "rentable": { "eq": true },
+        "verified": { "eq": true },
+        "gpu_ram": { "gte": min_gpu_ram_mb },
         "order": [["dph_total", "asc"]],
         "type": "on-demand"
     });
-    let v: serde_json::Value = client
+    let reply = crate::net::client(None)?
         .get(ENDPOINT)
         .query(&[("q", query.to_string())])
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    parse(&v)
+        .error_for_status()?;
+    Ok(reply.json().await?)
 }
 
-/// Cheapest reliable offer per (GPU model, GPU count).
-pub fn parse(v: &serde_json::Value) -> Result<Vec<GpuListing>> {
+/// All offers in one reply. Fails only when no request succeeded.
+fn merge(replies: Vec<Result<Value>>) -> Result<Value> {
+    let mut offers = Vec::new();
+    let mut problem = None;
+    let mut any = false;
+    for reply in replies {
+        match reply {
+            Ok(mut v) => {
+                any = true;
+                if let Some(o) = v["offers"].as_array_mut() {
+                    offers.append(o);
+                }
+            }
+            Err(e) => {
+                tracing::debug!("Vast.ai request failed: {e:#}");
+                problem.get_or_insert(e);
+            }
+        }
+    }
+    match problem {
+        Some(e) if !any => Err(e),
+        _ => Ok(serde_json::json!({ "offers": offers })),
+    }
+}
+
+/// Cheapest offer from a reliable, verified host per (GPU model, GPU count).
+pub fn parse(v: &Value) -> Result<Vec<GpuListing>> {
     let offers = v["offers"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("unexpected Vast.ai response shape (no `offers`)"))?;
@@ -41,6 +75,10 @@ pub fn parse(v: &serde_json::Value) -> Result<Vec<GpuListing>> {
             continue;
         };
         if !o["rentable"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        // Vast.ai withdraws verification from machines that fail its tests.
+        if o["verification"].as_str().is_some_and(|x| x != "verified") {
             continue;
         }
         let rel = o["reliability2"]
@@ -102,5 +140,28 @@ mod tests {
             (l[1].vram_per_gpu_gib - 24.0).abs() < 0.1,
             "per GPU, not summed"
         );
+    }
+
+    #[test]
+    fn machines_without_verification_are_left_out() {
+        // Regression: a "deverified" RTX 4090 at $0.07 per hour, running at a
+        // tenth of its speed, used to be the recommendation.
+        let v = serde_json::json!({"offers":[
+            {"gpu_name":"RTX 4090","dph_total":0.068,"rentable":true,"reliability2":0.96,"gpu_ram":24564,"num_gpus":1,"verification":"deverified"},
+            {"gpu_name":"RTX 4090","dph_total":0.32,"rentable":true,"reliability2":0.98,"gpu_ram":24564,"num_gpus":1,"verification":"unverified"},
+            {"gpu_name":"RTX 4090","dph_total":0.44,"rentable":true,"reliability2":0.99,"gpu_ram":24564,"num_gpus":1,"verification":"verified"}
+        ]});
+        let l = parse(&v).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].hourly_usd, 0.44);
+    }
+
+    #[test]
+    fn one_failed_request_does_not_hide_the_others() {
+        let offers = |n: u32| Ok(serde_json::json!({"offers": vec![1; n as usize]}));
+        let failed = || Err(anyhow::anyhow!("HTTP 429"));
+        let merged = merge(vec![offers(2), failed(), offers(3)]).unwrap();
+        assert_eq!(merged["offers"].as_array().unwrap().len(), 5);
+        assert!(merge(vec![failed(), failed()]).is_err());
     }
 }
