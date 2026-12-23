@@ -17,11 +17,19 @@ exclude = [
     "evidence/",
 ]
 
+# `cargo build` and `cargo install` at the top build the binary only; pass
+# --workspace to include the other crates.
+[workspace]
+members = ["crates/core", "crates/web"]
+
 [[bin]]
 name = "calibrate"
 path = "src/main.rs"
 
 [dependencies]
+# GPU specs and planning, shared with the web planner
+calibrate-core = { path = "crates/core", version = "0.4.0", features = ["clap"] }
+
 # NVML bindings
 nvml-wrapper = "0.10"
 
@@ -95,3 +103,9 @@ predicates = "3"
 lto = true
 codegen-units = 1
 strip = true
+
+# The web planner: downloaded on every visit, so size matters more than speed.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+panic = "abort"

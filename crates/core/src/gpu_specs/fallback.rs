@@ -1,8 +1,11 @@
 //! Built-in GPU spec table, compiled into the binary.
+//!
+//! The file stays in the repository's top-level `assets/`: released binaries
+//! download updates from that path on `main`.
 
 use crate::gpu_specs::GpuSpec;
 
-pub(crate) static FALLBACK_DATA: &str = include_str!("../../assets/fallback_specs.json");
+pub(crate) static FALLBACK_DATA: &str = include_str!("../../../../assets/fallback_specs.json");
 
 /// Parse the embedded table. The JSON is validated by tests, so a parse
 /// failure here is a build defect.

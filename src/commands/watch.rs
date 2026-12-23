@@ -12,7 +12,6 @@ use crate::collectors::replay::TraceWriter;
 use crate::collectors::runner::{self, RunnerConfig, RunnerInfo, Target};
 use crate::collectors::{hook, replay, Tick};
 use crate::export::{otlp, prometheus};
-use crate::gpu_specs::SpecDb;
 use crate::output::json::JsonRenderer;
 use crate::output::terminal::TerminalRenderer;
 use crate::output::{NullRenderer, OutputRenderer};
@@ -191,7 +190,7 @@ pub async fn monitor(
     info!(mode, backend = %info.backend, source = %info.metrics_source, "collection started");
 
     // GPU spec DB (may touch the network, bounded by a short timeout).
-    let specs = tokio::task::spawn_blocking(SpecDb::load)
+    let specs = tokio::task::spawn_blocking(crate::gpu_specs::load)
         .await
         .context("GPU spec loading panicked")?;
 

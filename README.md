@@ -16,6 +16,8 @@ calibrate bench --model ./my-model-dir --batch-sizes 1,8
 calibrate plan  --model meta-llama/Llama-3.1-8B --method qlora --dataset-rows 50000
 ```
 
+**[Plan a fine-tuning run in your browser](https://prajwalamte.github.io/Calibrate/)**, with nothing to install.
+
 ---
 
 ## What the numbers mean
@@ -77,6 +79,7 @@ write-up are in [evidence/calibrate](evidence/calibrate/README.md).
 | `probe` | Stream raw sample ticks as JSON to verify collection on a new machine |
 | `bench` | Compare inference runtimes (Transformers, TorchScript, ONNX Runtime, TensorRT, llama.cpp) |
 | `plan` | Estimate per-GPU VRAM, training time and cost across RunPod, Lambda and Vast.ai, or your own price list |
+| `prices` | Save current cloud GPU prices to a file for `plan --prices-file` |
 
 ---
 
@@ -303,11 +306,16 @@ Windows is not supported.
 ## Development
 
 ```bash
-cargo test                          # unit + binary-level tests (offline)
+cargo test --workspace              # unit + binary-level tests (offline)
 ./scripts/test-all.sh               # strict release smoke test
 (cd python && python3 -m unittest discover -s tests)
 ./scripts/gpu-validation.sh         # on an NVIDIA machine: validate estimators, record real traces
+./scripts/build-site.sh             # the web planner, into target/site
 ```
+
+The planner and the GPU table live in `crates/core`, which does no I/O. The command
+line uses it directly and the [web planner](site) runs it as WebAssembly
+(`crates/web`); `scripts/check-site.mjs` checks that both give the same answers.
 
 ## License
 

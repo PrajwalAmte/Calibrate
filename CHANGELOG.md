@@ -3,6 +3,27 @@
 All notable changes are documented here. The JSON output formats are
 versioned separately (see `docs/json-schema.md`).
 
+## [Unreleased]
+
+### Added
+
+- A web planner: `calibrate plan` in the browser, at
+  https://prajwalamte.github.io/Calibrate/. It runs the same code as the command
+  line. Its prices are a list refreshed every six hours.
+- `calibrate prices` saves current cloud GPU prices to a file for
+  `plan --prices-file`.
+
+### Fixed
+
+- `plan` recommended Vast.ai machines that had failed Vast.ai's own tests, such
+  as an RTX 4090 at $0.07 per hour running at a tenth of its speed. Only verified
+  machines are listed now.
+- `plan` never listed large GPUs from Vast.ai, because a reply holds only the 64
+  cheapest offers. It now asks for each class of card, so A100, H100 and H200
+  offers appear.
+- `plan --budget` recommended a GPU of unknown speed when everything with an
+  estimate was over budget. It now says that nothing fits.
+
 ## [0.4.0]
 
 ### Changed

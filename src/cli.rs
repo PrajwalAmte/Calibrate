@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+pub use calibrate_core::plan::{Availability, FinetuneMethod, OptimizerLib, QuantLevel};
 use clap::{Parser, Subcommand};
 
 /// GPU training efficiency analyzer.
@@ -75,6 +76,20 @@ pub enum Commands {
     /// fine-tuning method, fetches pricing from RunPod, Lambda and Vast.ai (or a
     /// local prices file), and recommends the cheapest GPU that fits.
     Plan(PlanArgs),
+    /// Save current cloud GPU prices to a file for `plan --prices-file`.
+    Prices(PricesArgs),
+}
+
+/// Arguments accepted by `calibrate prices`.
+#[derive(Debug, clap::Args)]
+pub struct PricesArgs {
+    /// Restrict to specific providers (comma-separated: runpod, lambda, vastai).
+    #[arg(long, value_name = "PROVIDERS", value_delimiter = ',')]
+    pub providers: Option<Vec<String>>,
+
+    /// Where to write the price list. Default: standard output.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 /// Arguments accepted by `calibrate diagnose`.
@@ -609,56 +624,6 @@ pub struct PlanArgs {
     /// Output format.
     #[arg(short, long, value_enum, default_value = "terminal")]
     pub output: PlanOutputFormat,
-}
-
-/// Fine-tuning method, which determines which model parameters require
-/// gradients and optimizer states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FinetuneMethod {
-    /// Update all model parameters — highest VRAM, best accuracy ceiling.
-    Full,
-    /// Low-Rank Adaptation — only small adapter matrices are trained.
-    Lora,
-    /// Quantized LoRA — base model in 4-bit, adapters in full precision.
-    Qlora,
-}
-
-/// Memory-efficiency library applied on top of the base framework.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OptimizerLib {
-    /// No additional memory optimizations beyond the base framework.
-    None,
-    /// Unsloth — fused kernels, activation offloading and chunked cross-entropy.
-    Unsloth,
-    /// DeepSpeed ZeRO-3 — shards weights, gradients and optimizer states across
-    /// the GPUs of an instance (optimizer offload to CPU on single-GPU instances).
-    DeepSpeed,
-}
-
-/// Weight quantization level applied to the model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
-pub enum QuantLevel {
-    /// Full precision (bfloat16 / float16).
-    None,
-    /// 8-bit quantization via bitsandbytes.
-    #[value(name = "8bit")]
-    #[serde(rename = "8bit")]
-    EightBit,
-    /// 4-bit NormalFloat quantization via bitsandbytes.
-    #[value(name = "4bit")]
-    #[serde(rename = "4bit")]
-    FourBit,
-}
-
-/// GPU availability requirement for the plan query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum Availability {
-    /// Only show GPU instances that are available to launch immediately.
-    Now,
-    /// Show all options, including those with a queue or currently unavailable.
-    Flexible,
 }
 
 /// Output format for `calibrate plan` results.

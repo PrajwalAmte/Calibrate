@@ -13,6 +13,7 @@
 FROM rust:1.94-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 COPY assets ./assets
 # The training hook is compiled into the binary for `calibrate run`.

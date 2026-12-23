@@ -50,5 +50,6 @@ async fn main() -> Result<()> {
         Commands::Probe(args) => commands::probe::run(args).await,
         Commands::Bench(args) => commands::bench::run(args).await,
         Commands::Plan(args) => commands::plan::run(args).await,
+        Commands::Prices(args) => commands::prices::run(args).await,
     }
 }

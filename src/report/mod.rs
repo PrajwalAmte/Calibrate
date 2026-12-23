@@ -366,7 +366,7 @@ fn analyse_trace(path: &Path, options: TraceOptions) -> Result<Vec<Snapshot>> {
             target_mfu: options.target_mfu,
             warnings: Vec::new(),
         },
-        crate::gpu_specs::SpecDb::load(),
+        crate::gpu_specs::load(),
     );
     ticks
         .into_iter()

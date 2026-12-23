@@ -214,6 +214,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "calibrate-core",
  "clap",
  "directories",
  "flume",
@@ -237,6 +238,26 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "calibrate-core"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "calibrate-web"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "calibrate-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

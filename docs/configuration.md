@@ -79,6 +79,14 @@ For on-prem clusters, reserved capacity or negotiated rates:
 instance. `{"listings": [...]}` is also accepted. GPU names are matched
 against the spec database (aliases and NVML spellings work).
 
+To plan with cloud prices where there is no network, save them first on a
+machine that has one:
+
+```bash
+calibrate prices --output prices.json
+calibrate plan -m ./my-model --prices-file prices.json --offline
+```
+
 ## Planning for a local machine
 
 `plan` prices cloud listings by default. For a workstation or a Mac, describe

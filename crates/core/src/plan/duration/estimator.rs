@@ -13,8 +13,8 @@
 //! utilization is a hardware-level figure (it includes recomputation), which
 //! is what `calibrate watch` reports from tensor-core activity.
 
-use crate::cli::FinetuneMethod;
 use crate::plan::model::ModelSpec;
+use crate::plan::FinetuneMethod;
 use crate::plan::{CostRange, DurationRange};
 
 /// Utilization assumed when the user gives none.

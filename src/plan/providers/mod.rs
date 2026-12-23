@@ -74,32 +74,11 @@ fn write_cache(provider: &str, listings: &[GpuListing]) {
     }
 }
 
-/// Load listings from a JSON file: either an array of listings or
-/// `{"listings": [...]}`. See `docs/configuration.md` for the format.
+/// Load listings from a JSON file. See `docs/configuration.md` for the format.
 pub fn load_prices_file(path: &Path) -> Result<Vec<GpuListing>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum File {
-        List(Vec<GpuListing>),
-        Wrapped { listings: Vec<GpuListing> },
-    }
-    let listings = match serde_json::from_str::<File>(&text)
-        .with_context(|| format!("{}: expected a list of GPU listings", path.display()))?
-    {
-        File::List(l) | File::Wrapped { listings: l } => l,
-    };
-    for (i, l) in listings.iter().enumerate() {
-        if !(l.hourly_usd.is_finite() && l.hourly_usd >= 0.0 && l.vram_per_gpu_gib > 0.0) {
-            anyhow::bail!(
-                "{}: listing {i} ({}) has an invalid price or VRAM",
-                path.display(),
-                l.gpu_model
-            );
-        }
-    }
-    Ok(listings)
+    crate::plan::parse_listings(&text).with_context(|| path.display().to_string())
 }
 
 /// Fetch every requested provider concurrently, using fresh cache entries

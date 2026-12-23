@@ -15,8 +15,8 @@
 
 use anyhow::{bail, Result};
 
-use crate::cli::{FinetuneMethod, OptimizerLib, QuantLevel};
 use crate::plan::model::ModelSpec;
+use crate::plan::{FinetuneMethod, OptimizerLib, QuantLevel};
 use crate::plan::{TrainingSetup, VramBreakdown};
 
 const GIB: f64 = 1_073_741_824.0;
