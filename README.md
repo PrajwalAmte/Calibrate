@@ -281,6 +281,7 @@ calibrate plan --model <HF_ID|PATH> [--params-b 7.6] [--method full|lora|qlora]
   recomputation (8N full, 6N LoRA per token, plus attention), the GPU's dense
   BF16 peak, the instance's GPU count and your utilization (`--mfu`, ideally
   from `calibrate watch`).
+* Sold-out GPUs are listed but never recommended; `--availability now` hides them.
 * Lambda needs `LAMBDA_API_KEY`. Prices are cached for 15 minutes;
   `--prices-file` supports on-prem or negotiated pricing and air-gapped use.
 

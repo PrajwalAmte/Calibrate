@@ -19,15 +19,39 @@ struct GpuType {
     /// often a placeholder of $0.50.
     secure_cloud: Option<bool>,
     community_cloud: Option<bool>,
+    secure_stock: Option<Stock>,
+    community_stock: Option<Stock>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stock {
+    /// "High", "Medium" or "Low"; null when none is free.
+    stock_status: Option<String>,
+}
+
+impl Stock {
+    fn is_empty(&self) -> bool {
+        self.stock_status
+            .as_deref()
+            .is_none_or(|s| s.eq_ignore_ascii_case("none"))
+    }
+}
+
+/// Stock is asked for each cloud. Without `secureCloud`, RunPod gives the stock
+/// of either cloud with the lower of the two prices.
+const QUERY: &str = "{ gpuTypes {
+    id displayName memoryInGb securePrice communityPrice secureCloud communityCloud
+    secureStock: lowestPrice(input: {gpuCount: 1, secureCloud: true}) { stockStatus }
+    communityStock: lowestPrice(input: {gpuCount: 1, secureCloud: false}) { stockStatus }
+} }";
 
 pub async fn fetch_listings() -> Result<Vec<GpuListing>> {
     let settings = crate::config::get();
     let client = crate::net::client(None)?;
-    let body = serde_json::json!({
-        "query": "{ gpuTypes { id displayName memoryInGb securePrice communityPrice secureCloud communityCloud } }"
-    });
-    let mut req = client.post(ENDPOINT).json(&body);
+    let mut req = client
+        .post(ENDPOINT)
+        .json(&serde_json::json!({ "query": QUERY }));
     if let Some(k) = &settings.runpod_api_key {
         req = req.bearer_auth(k);
     }
@@ -54,31 +78,36 @@ pub fn parse(v: &serde_json::Value) -> Result<Vec<GpuListing>> {
             continue;
         };
         let name = g.display_name.filter(|s| !s.is_empty()).unwrap_or(g.id);
-        let secure = g.secure_price.filter(|_| g.secure_cloud == Some(true));
-        let community = g
-            .community_price
-            .filter(|_| g.community_cloud == Some(true));
-        if let Some(p) = secure.filter(|p| *p > 0.0) {
-            out.push(GpuListing {
+        let mut offer = |model: String, price: Option<f64>, stock: Option<Stock>, flags| {
+            let Some(hourly_usd) = price.filter(|p| *p > 0.0) else {
+                return;
+            };
+            let mut listing = GpuListing {
                 provider: "RunPod".into(),
-                gpu_model: name.clone(),
+                gpu_model: model,
                 gpu_count: 1,
                 vram_per_gpu_gib: vram,
-                hourly_usd: p,
+                hourly_usd,
                 availability: AvailabilityStatus::Available,
-                flags: vec![],
-            });
+                flags,
+            };
+            // No answer about stock is not the same as no stock.
+            if stock.is_some_and(|s| s.is_empty()) {
+                listing.availability = AvailabilityStatus::Unavailable;
+                listing.flags.push(ListingFlag::CurrentlyUnavailable);
+            }
+            out.push(listing);
+        };
+        if g.secure_cloud == Some(true) {
+            offer(name.clone(), g.secure_price, g.secure_stock, vec![]);
         }
-        if let Some(p) = community.filter(|p| *p > 0.0) {
-            out.push(GpuListing {
-                provider: "RunPod".into(),
-                gpu_model: format!("{name} (community)"),
-                gpu_count: 1,
-                vram_per_gpu_gib: vram,
-                hourly_usd: p,
-                availability: AvailabilityStatus::Available,
-                flags: vec![ListingFlag::CommunityCloud],
-            });
+        if g.community_cloud == Some(true) {
+            offer(
+                format!("{name} (community)"),
+                g.community_price,
+                g.community_stock,
+                vec![ListingFlag::CommunityCloud],
+            );
         }
     }
     Ok(out)
@@ -121,6 +150,36 @@ mod tests {
             [
                 ("MI300X".into(), 2.39),
                 ("RTX 4080 (community)".into(), 0.27)
+            ]
+        );
+    }
+
+    #[test]
+    fn marks_sold_out_cards_per_cloud() {
+        let v = serde_json::json!({"data":{"gpuTypes":[
+            {"id":"b200","displayName":"B200","memoryInGb":180,"securePrice":8.99,"communityPrice":5.98,"secureCloud":true,"communityCloud":true,
+             "secureStock":{"stockStatus":"High"},"communityStock":{"stockStatus":null}},
+            {"id":"3090","displayName":"RTX 3090","memoryInGb":24,"securePrice":0.5,"communityPrice":0.22,"secureCloud":true,"communityCloud":true,
+             "secureStock":{"stockStatus":"None"},"communityStock":{"stockStatus":"Low"}},
+            {"id":"l4","displayName":"L4","memoryInGb":24,"securePrice":0.69,"secureCloud":true,"secureStock":null}
+        ]}});
+        let l: Vec<_> = parse(&v)
+            .unwrap()
+            .into_iter()
+            .map(|l| {
+                let sold_out = l.flags.contains(&ListingFlag::CurrentlyUnavailable);
+                assert_eq!(sold_out, l.availability == AvailabilityStatus::Unavailable);
+                (l.gpu_model, sold_out)
+            })
+            .collect();
+        assert_eq!(
+            l,
+            [
+                ("B200".into(), false),
+                ("B200 (community)".into(), true),
+                ("RTX 3090".into(), true),
+                ("RTX 3090 (community)".into(), false),
+                ("L4".into(), false)
             ]
         );
     }

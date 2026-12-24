@@ -28,6 +28,9 @@ versioned separately (see `docs/json-schema.md`).
 - `plan` listed RunPod cards that cannot be rented, often at a placeholder price
   of $0.50 per hour, and sometimes recommended one. RunPod sends a price for both
   of its clouds even when only one sells the card.
+- `plan` recommended RunPod cards that were sold out. They are still listed,
+  marked as unavailable, but no longer recommended. `--availability now` hides
+  them.
 - `plan --budget` recommended a GPU of unknown speed when everything with an
   estimate was over budget. It now says that nothing fits.
 - Charts in reports were empty, with "NaN" on the axis, when their highest value

@@ -26,7 +26,7 @@ const PARTS = [
 ];
 const FLAGS = {
   Spot: "can be interrupted", CommunityCloud: "community host", PriceVolatile: "price can change",
-  LowReliability: "less reliable host", CurrentlyUnavailable: "none free right now",
+  LowReliability: "less reliable host", CurrentlyUnavailable: "sold out when checked",
   UnknownGpu: "speed not known",
 };
 const MARKETS = [
@@ -294,6 +294,9 @@ function showAnswer(report, v) {
   } else if (overBudget) {
     title.textContent = "Nothing fits this budget";
     detail.textContent = `${sentence(overBudget.reason)}.`;
+  } else if (report.listings.length) {
+    title.textContent = `Every GPU that fits${v.budget ? " this budget" : ""} was sold out`;
+    detail.textContent = "This is from when the prices were checked. Stock changes often, so try again later.";
   } else {
     title.textContent = "No listed GPU has enough memory";
     detail.textContent = [
