@@ -15,13 +15,17 @@ struct GpuType {
     secure_price: Option<f64>,
     /// Community Cloud on-demand price per GPU-hour (third-party hosts).
     community_price: Option<f64>,
+    /// Whether each cloud sells this card. RunPod sends a price either way,
+    /// often a placeholder of $0.50.
+    secure_cloud: Option<bool>,
+    community_cloud: Option<bool>,
 }
 
 pub async fn fetch_listings() -> Result<Vec<GpuListing>> {
     let settings = crate::config::get();
     let client = crate::net::client(None)?;
     let body = serde_json::json!({
-        "query": "{ gpuTypes { id displayName memoryInGb securePrice communityPrice } }"
+        "query": "{ gpuTypes { id displayName memoryInGb securePrice communityPrice secureCloud communityCloud } }"
     });
     let mut req = client.post(ENDPOINT).json(&body);
     if let Some(k) = &settings.runpod_api_key {
@@ -50,7 +54,11 @@ pub fn parse(v: &serde_json::Value) -> Result<Vec<GpuListing>> {
             continue;
         };
         let name = g.display_name.filter(|s| !s.is_empty()).unwrap_or(g.id);
-        if let Some(p) = g.secure_price.filter(|p| *p > 0.0) {
+        let secure = g.secure_price.filter(|_| g.secure_cloud == Some(true));
+        let community = g
+            .community_price
+            .filter(|_| g.community_cloud == Some(true));
+        if let Some(p) = secure.filter(|p| *p > 0.0) {
             out.push(GpuListing {
                 provider: "RunPod".into(),
                 gpu_model: name.clone(),
@@ -61,7 +69,7 @@ pub fn parse(v: &serde_json::Value) -> Result<Vec<GpuListing>> {
                 flags: vec![],
             });
         }
-        if let Some(p) = g.community_price.filter(|p| *p > 0.0) {
+        if let Some(p) = community.filter(|p| *p > 0.0) {
             out.push(GpuListing {
                 provider: "RunPod".into(),
                 gpu_model: format!("{name} (community)"),
@@ -83,9 +91,9 @@ mod tests {
     #[test]
     fn parses_secure_and_community() {
         let v = serde_json::json!({"data":{"gpuTypes":[
-            {"id":"NVIDIA H100 80GB HBM3","displayName":"H100 SXM","memoryInGb":80,"securePrice":2.99,"communityPrice":2.69},
-            {"id":"x","displayName":"Ghost","memoryInGb":0,"securePrice":1.0},
-            {"id":"y","displayName":"NoPrice","memoryInGb":24,"securePrice":null,"communityPrice":null}
+            {"id":"NVIDIA H100 80GB HBM3","displayName":"H100 SXM","memoryInGb":80,"securePrice":2.99,"communityPrice":2.69,"secureCloud":true,"communityCloud":true},
+            {"id":"x","displayName":"Ghost","memoryInGb":0,"securePrice":1.0,"secureCloud":true},
+            {"id":"y","displayName":"NoPrice","memoryInGb":24,"securePrice":null,"communityPrice":null,"secureCloud":true,"communityCloud":true}
         ]}});
         let l = parse(&v).unwrap();
         assert_eq!(l.len(), 2);
@@ -94,6 +102,26 @@ mod tests {
         assert!(
             !l[1].flags.contains(&ListingFlag::Spot),
             "community cloud is not spot"
+        );
+    }
+
+    #[test]
+    fn skips_prices_of_cards_a_cloud_does_not_sell() {
+        let v = serde_json::json!({"data":{"gpuTypes":[
+            {"id":"AMD Instinct MI300X OAM","displayName":"MI300X","memoryInGb":192,"securePrice":2.39,"communityPrice":0.5,"secureCloud":true,"communityCloud":false},
+            {"id":"NVIDIA GeForce RTX 4080","displayName":"RTX 4080","memoryInGb":16,"securePrice":0.5,"communityPrice":0.27,"secureCloud":false,"communityCloud":true}
+        ]}});
+        let l: Vec<_> = parse(&v)
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.gpu_model, l.hourly_usd))
+            .collect();
+        assert_eq!(
+            l,
+            [
+                ("MI300X".into(), 2.39),
+                ("RTX 4080 (community)".into(), 0.27)
+            ]
         );
     }
 
