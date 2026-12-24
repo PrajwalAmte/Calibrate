@@ -87,7 +87,7 @@ fn row(
 
 fn usd_per_million_tokens(s: &Summary) -> Option<f64> {
     let (cph, tps) = (s.cost_per_hour?, s.tokens_per_sec?);
-    (tps > 0.0).then(|| cph / 3600.0 / tps * 1e6)
+    (tps > 0.0).then_some(cph / 3600.0 / tps * 1e6)
 }
 
 pub fn compare(a: &Summary, b: &Summary) -> Comparison {
@@ -192,7 +192,7 @@ pub fn compare(a: &Summary, b: &Summary) -> Comparison {
     let gate = ["Samples/s", "Tokens/s", "MFU"].iter().find_map(|name| {
         let r = rows.iter().find(|r| r.metric == *name)?;
         let (a, b) = (r.baseline?, r.current?);
-        (a > 0.0).then(|| Gate {
+        (a > 0.0).then_some(Gate {
             metric: r.metric,
             change_pct: (b - a) / a * 100.0,
         })
