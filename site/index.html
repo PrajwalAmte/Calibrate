@@ -2,179 +2,176 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://huggingface.co; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; frame-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fine-tuning cost and GPU memory planner | calibrate</title>
-<meta name="description" content="See how much GPU memory a fine-tuning run needs, how long it takes and what it costs on current cloud GPUs.">
-<meta property="og:title" content="What will this fine-tune cost?">
-<meta property="og:description" content="GPU memory, training time and cost for any Hugging Face model, on current cloud GPUs.">
+<title>calibrate: see how much of your GPU training really uses</title>
+<meta name="description" content="A command line tool that measures how much of an NVIDIA or Apple GPU a training run really uses, finds what holds it back, and plans fine-tuning costs.">
+<meta property="og:title" content="95% busy. 8% used.">
+<meta property="og:description" content="calibrate measures how much of your GPU a training run really uses, and names what to fix first.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232370cd'/%3E%3Cpath d='M3 6h6v4H3zM10 6h3v4h-3z' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
-<script type="module" src="app.js"></script>
+<link rel="stylesheet" href="home.css">
+<script type="module" src="home.js"></script>
 </head>
 <body>
 <header class="bar">
   <div class="wrap bar-row">
-    <a class="wordmark" href="./">calibrate</a>
-    <nav aria-label="Project">
-      <a href="https://github.com/PrajwalAmte/Calibrate#install">Install</a>
+    <a class="wordmark" href="./" aria-current="page">calibrate</a>
+    <nav aria-label="Main">
+      <a href="plan/">Planner</a>
+      <a href="viewer/">Viewer</a>
+      <a href="#install">Install</a>
       <a href="https://github.com/PrajwalAmte/Calibrate">GitHub</a>
     </nav>
   </div>
 </header>
 
-<main class="wrap">
-  <div class="intro">
-    <h1>What will this fine-tune cost?</h1>
-    <p>GPU memory, training time and price for a model on Hugging Face, or your own.</p>
-  </div>
-
-  <noscript><p class="notice">The planner runs in your browser and needs JavaScript. The command line does the same: <code>calibrate plan --help</code>.</p></noscript>
-
-  <div class="layout">
-    <form id="form" class="panel" novalidate aria-label="Training run">
-      <div class="field">
-        <label for="model">Model</label>
-        <input id="model" name="model" type="text" list="models" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="organisation/model" aria-describedby="model-help">
-        <datalist id="models"></datalist>
-        <p class="help" id="model-help" aria-live="polite"></p>
+<main>
+  <!-- Both figures: evidence/calibrate/README.md. The bars in home.css are drawn to the same numbers. -->
+  <section class="hero wrap">
+    <h1>
+      <span class="reading">95% busy.</span>
+      <span class="meter busy" aria-hidden="true"></span>
+      <span class="reading">8% used.</span>
+      <span class="meter used" aria-hidden="true"></span>
+    </h1>
+    <div class="hero-foot">
+      <div>
+        <p class="lead">See how much of your NVIDIA or Apple GPU a training run really uses, and what to fix first.</p>
+        <p class="actions">
+          <a class="button" href="#install">Install calibrate</a>
+          <a class="button quiet-button" href="#reports">See demo reports</a>
+        </p>
       </div>
-
-      <fieldset class="field">
-        <legend>Method</legend>
-        <div class="choices">
-          <label><input type="radio" name="method" value="lora"><span>LoRA</span></label>
-          <label><input type="radio" name="method" value="qlora"><span>QLoRA</span></label>
-          <label><input type="radio" name="method" value="full"><span>Full</span></label>
-        </div>
-        <p class="help" id="method-help"></p>
-      </fieldset>
-
-      <div class="field">
-        <label for="rows">Training examples</label>
-        <input id="rows" name="rows" type="number" inputmode="numeric" min="1" max="1000000000" step="1" autocomplete="off" aria-describedby="rows-help">
-        <p class="help" id="rows-help" data-help="Leave empty to see memory only."></p>
-      </div>
-
-      <div class="pair">
-        <div class="field">
-          <label for="tokens">Tokens per example</label>
-          <input id="tokens" name="tokens" type="number" inputmode="numeric" min="1" max="1000000" step="1" required autocomplete="off" aria-describedby="tokens-help">
-          <p class="help" id="tokens-help" data-help="After padding."></p>
-        </div>
-        <div class="field">
-          <label for="epochs">Epochs</label>
-          <input id="epochs" name="epochs" type="number" inputmode="numeric" min="1" max="1000" step="1" required autocomplete="off" aria-describedby="epochs-help">
-          <p class="help" id="epochs-help" data-help="Passes over the data."></p>
-        </div>
-      </div>
-
-      <div class="field">
-        <div class="label-row">
-          <label for="utilization">GPU utilization (MFU)</label>
-          <output id="utilization-value" for="utilization"></output>
-        </div>
-        <input id="utilization" name="utilization" type="range" min="5" max="70" step="1" aria-describedby="utilization-help">
-        <p class="help" id="utilization-help">30% is a guess. <code>calibrate run</code> measures yours.</p>
-      </div>
-
-      <details id="more">
-        <summary>More options</summary>
-        <div class="field">
-          <label for="params">Parameters, in billions</label>
-          <input id="params" name="params" type="number" inputmode="decimal" min="0.001" max="10000" step="any" autocomplete="off" aria-describedby="params-help">
-          <p class="help" id="params-help" data-help="For a model that is not on Hugging Face."></p>
-        </div>
-        <div class="field">
-          <label for="library">Memory-saving library</label>
-          <select id="library" name="library" aria-describedby="library-help">
-            <option value="none">None</option>
-            <option value="unsloth">Unsloth</option>
-            <option value="deepspeed">DeepSpeed ZeRO-3</option>
-          </select>
-          <p class="help" id="library-help"></p>
-        </div>
-        <div class="field">
-          <label for="weights">Base model weights</label>
-          <select id="weights" name="weights" aria-describedby="weights-help">
-            <option value="None">16-bit</option>
-            <option value="8bit">8-bit</option>
-          </select>
-          <p class="help" id="weights-help"></p>
-        </div>
-        <div class="pair">
-          <div class="field">
-            <label for="batch">Batch size per GPU</label>
-            <input id="batch" name="batch" type="number" inputmode="numeric" min="1" max="4096" step="1" required autocomplete="off" aria-describedby="batch-help">
-            <p class="help" id="batch-help"></p>
-          </div>
-          <div class="field">
-            <label for="budget">Budget, in USD</label>
-            <input id="budget" name="budget" type="number" inputmode="decimal" min="0.01" max="100000000" step="any" autocomplete="off" aria-describedby="budget-help">
-            <p class="help" id="budget-help"></p>
-          </div>
-        </div>
-      </details>
-    </form>
-
-    <div id="results" class="results" aria-busy="true">
-      <p id="notice" class="notice" role="status" hidden></p>
-
-      <div id="plan" hidden>
-        <section class="answer" aria-labelledby="answer-title">
-          <h2 id="answer-title"></h2>
-          <p class="figure" id="answer-figure"></p>
-          <p id="answer-detail"></p>
-          <p class="quiet" id="answer-alternative"></p>
-        </section>
-
-        <section class="memory" aria-labelledby="memory-title">
-          <h2 id="memory-title">Memory on one GPU</h2>
-          <p id="memory-summary"></p>
-          <div class="card-bar" id="memory-bar" role="group" aria-label="What fills the memory"></div>
-          <table class="parts">
-            <thead class="sr"><tr><th scope="col">Part</th><th scope="col">GiB</th></tr></thead>
-            <tbody id="memory-parts"></tbody>
-          </table>
-          <p class="quiet" id="memory-notes"></p>
-        </section>
-
-        <section class="offers" aria-labelledby="offers-title">
-          <h2 id="offers-title">Where it fits</h2>
-          <p class="quiet" id="offers-summary"></p>
-          <table id="offers-table">
-            <thead>
-              <tr>
-                <th scope="col">GPU</th>
-                <th scope="col">Provider</th>
-                <th scope="col" class="n">Memory</th>
-                <th scope="col" class="n">Per hour</th>
-                <th scope="col" class="n">Time</th>
-                <th scope="col" class="n">Cost</th>
-              </tr>
-            </thead>
-            <tbody id="offers"></tbody>
-          </table>
-          <button type="button" class="button quiet-button" id="offers-all" hidden></button>
-        </section>
-
-        <section aria-labelledby="command-title">
-          <h2 id="command-title">Run this plan with live prices</h2>
-          <p>The command line fetches prices as you ask, and then measures the real job with <code>calibrate run</code>.</p>
-          <pre class="command" tabindex="0" aria-label="Command"><code id="command"></code></pre>
-          <button type="button" class="button" id="copy">Copy command</button>
-        </section>
-      </div>
-
-      <div id="skeleton" class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div>
+      <p class="quiet">One real fine-tuning run on a MacBook Air M1. GPU monitors show how long it was busy. calibrate measures how much of its peak speed it used. <a href="https://github.com/PrajwalAmte/Calibrate/blob/main/evidence/calibrate/README.md">Read the write-up</a></p>
     </div>
-  </div>
+  </section>
+
+  <section class="wrap" id="reports" aria-labelledby="reports-title">
+    <div class="head">
+      <h2 id="reports-title">It names the problem and the fix</h2>
+      <p class="lead">Six simulated runs, analysed by the real tool.</p>
+    </div>
+    <div class="demo">
+      <!-- Built by scripts/build-site.sh. scripts/check-site.mjs checks these facts against the reports. -->
+      <ul class="runs">
+        <li><a href="reports/slow-data.html" target="report" aria-current="true"><b>Slow data loading</b><span>The GPU is idle half the time</span></a></li>
+        <li><a href="reports/memory-bound.html" target="report"><b>Memory bandwidth</b><span>95% busy, 12% of peak</span></a></li>
+        <li><a href="reports/uneven-gpus.html" target="report"><b>Uneven GPUs</b><span>Three wait for the fourth</span></a></li>
+        <li><a href="reports/overheating.html" target="report"><b>Overheating</b><span>Clocks reduced for temperature</span></a></li>
+        <li><a href="reports/power-limit.html" target="report"><b>Lowered power limit</b><span>525 W on a 700 W card</span></a></li>
+        <li><a href="reports/healthy.html" target="report"><b>Nothing wrong</b><span>54% of peak on an H100</span></a></li>
+      </ul>
+      <div class="preview">
+        <iframe id="report" name="report" src="reports/slow-data.html" title="Demo report" loading="lazy" scrolling="no"></iframe>
+        <p class="links"><a id="full-report" href="reports/slow-data.html">Open the full report</a> <a href="viewer/">Open your own recording</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap" aria-labelledby="commands-title">
+    <div class="head">
+      <h2 id="commands-title">One command, no code changes</h2>
+    </div>
+    <dl class="commands">
+      <div>
+        <dt>Measure a job</dt>
+        <dd><code>calibrate run -- python train.py</code></dd>
+        <dd>PyTorch is timed step by step. Other programs are read through GPU counters.</dd>
+      </div>
+      <div>
+        <dt>Share the result</dt>
+        <dd><code>calibrate run --report run.html -- python train.py</code></dd>
+        <dd>One HTML file that makes no external requests.</dd>
+      </div>
+      <div>
+        <dt>Watch a running job</dt>
+        <dd><code>calibrate watch --auto</code></dd>
+        <dd>Finds the training jobs already on the machine.</dd>
+      </div>
+      <div>
+        <dt>Compare inference</dt>
+        <dd><code>calibrate bench --model ./my-model</code></dd>
+        <dd>Times Transformers, ONNX Runtime, llama.cpp and others.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="wrap change" aria-labelledby="change-title">
+    <div>
+      <h2 id="change-title">Check that a change helped</h2>
+      <p>Record before and after, then compare. This is a real pair: a small PyTorch job on a MacBook Air M1, before and after removing a 120 ms input delay that was added on purpose.</p>
+      <p><a href="https://github.com/PrajwalAmte/Calibrate/blob/main/docs/ci.md">Block slowdowns in pull requests</a></p>
+    </div>
+    <!-- Figures: README.md, "Reports and comparisons". -->
+    <table>
+      <caption class="sr">calibrate compare, before and after the fix</caption>
+      <thead><tr><td></td><th scope="col">Before</th><th scope="col">After</th><th scope="col">Change</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Samples per second</th><td>44.3</td><td>131</td><td>+197%</td></tr>
+        <tr><th scope="row">Tokens per second</th><td>2,126</td><td>6,306</td><td>+197%</td></tr>
+        <tr><th scope="row">Share of peak (MFU)</th><td>1.7%</td><td>5.2%</td><td>+3.5 pts</td></tr>
+        <tr><th scope="row">Step time</th><td>181 ms</td><td>58.7 ms</td><td>−68%</td></tr>
+        <tr><th scope="row">Waiting for data</th><td>64.4%</td><td>16.1%</td><td>−48.3 pts</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="wrap" aria-labelledby="sources-title">
+    <div class="head">
+      <h2 id="sources-title">Every number says how it was measured</h2>
+    </div>
+    <ul class="sources">
+      <li><h3>Measured</h3><p>From the training steps themselves. PyTorch jobs started with <code>calibrate run</code> get this.</p></li>
+      <li><h3>Estimated</h3><p>From tensor-core activity on NVIDIA data centre GPUs.</p></li>
+      <li><h3>Upper bound</h3><p>From GPU busy time, which works everywhere. calibrate never calls a run efficient on this alone.</p></li>
+    </ul>
+    <p class="after"><a href="https://github.com/PrajwalAmte/Calibrate/blob/main/docs/metrics.md">How each metric works</a></p>
+  </section>
+
+  <section class="band" aria-labelledby="planner-title">
+    <div class="wrap">
+      <div>
+        <h2 id="planner-title">Price a run before you rent</h2>
+        <p class="lead">GPU memory, time and cost for a model on Hugging Face, or your own.</p>
+      </div>
+      <form id="planner">
+        <label for="model">Model</label>
+        <input id="model" name="model" type="text" value="Qwen/Qwen2.5-7B" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="button" type="submit">Plan this model</button>
+        <noscript><p>The planner needs JavaScript. On the command line, use <code>calibrate plan</code>.</p></noscript>
+      </form>
+    </div>
+  </section>
+
+  <section class="wrap install" id="install" aria-labelledby="install-title">
+    <div class="binaries">
+      <h2 id="install-title">Install</h2>
+      <p>Ready-made for Linux on x86-64 and ARM64, and for macOS on Apple Silicon.</p>
+      <p><a class="button" href="https://github.com/PrajwalAmte/Calibrate/releases/latest">Download a release</a></p>
+    </div>
+    <ul class="commands-to-copy">
+      <li>
+        <h3>With Cargo</h3>
+        <pre class="command" tabindex="0" aria-label="Install with Cargo"><code>cargo install --locked --git https://github.com/PrajwalAmte/Calibrate</code></pre>
+        <button class="button quiet-button" type="button" data-copy hidden>Copy</button>
+      </li>
+      <li>
+        <h3>With Docker</h3>
+        <pre class="command" tabindex="0" aria-label="Run with Docker"><code>docker run --rm --gpus all ghcr.io/prajwalamte/calibrate diagnose</code></pre>
+        <button class="button quiet-button" type="button" data-copy hidden>Copy</button>
+      </li>
+    </ul>
+  </section>
 </main>
 
 <footer class="wrap">
-  <p>These are estimates, not quotes. Each range runs from 20% below to 50% above the calculated time. Check the price before you rent. Model names are looked up on Hugging Face. Everything else stays in your browser.</p>
-  <p><a href="https://github.com/PrajwalAmte/Calibrate#calibrate-plan">How the estimates work</a></p>
+  <p>calibrate is open source under the MIT licence. It runs on Linux and macOS, not on Windows.</p>
+  <p class="links">
+    <a href="https://github.com/PrajwalAmte/Calibrate#readme">Documentation</a>
+    <a href="https://github.com/PrajwalAmte/Calibrate/blob/main/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/PrajwalAmte/Calibrate/issues">Report a problem</a>
+  </p>
 </footer>
-<div id="tip" role="presentation" hidden></div>
 </body>
 </html>

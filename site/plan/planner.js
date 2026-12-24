@@ -1,30 +1,11 @@
-// The planner itself: calibrate's Rust code, compiled to WebAssembly.
-// Used by the page and by scripts/check-site.mjs.
+// What the planner page and scripts/check-site.mjs share.
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+import { load } from "../calibrate.js";
 
 /** Turn the compiled module into a function from request to report. */
 export async function createPlanner(source) {
-  const { instance } = await WebAssembly.instantiate(await source, {});
-  const { memory, alloc, dealloc, plan } = instance.exports;
-
-  return function run(request) {
-    const input = encoder.encode(JSON.stringify(request));
-    const at = alloc(input.length);
-    new Uint8Array(memory.buffer, at, input.length).set(input);
-    const packed = plan(at, input.length);
-    dealloc(at, input.length);
-
-    // Address in the upper 32 bits, length in the lower 32.
-    const address = Number(packed >> 32n) >>> 0;
-    const length = Number(packed & 0xffffffffn);
-    const reply = JSON.parse(decoder.decode(new Uint8Array(memory.buffer, address, length)));
-    dealloc(address, length);
-
-    if (reply.error) throw new Error(reply.error);
-    return reply.report;
-  };
+  const call = await load(source);
+  return (request) => call("plan", JSON.stringify(request));
 }
 
 /** "Qwen/Qwen2.5-7B", also when pasted as a huggingface.co link. */

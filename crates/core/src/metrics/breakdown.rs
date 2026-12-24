@@ -11,8 +11,8 @@
 
 use serde::Serialize;
 
-use crate::collectors::ProfMetrics;
 use crate::metrics::window::TickWindow;
+use crate::samples::ProfMetrics;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,8 +191,8 @@ fn normalize(mut b: TimeBreakdown) -> TimeBreakdown {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collectors::testing::{gpu, tick};
-    use crate::collectors::StepEvent;
+    use crate::samples::testing::{gpu, tick};
+    use crate::samples::StepEvent;
 
     fn sum(b: &TimeBreakdown) -> f32 {
         b.compute_pct
@@ -203,7 +203,7 @@ mod tests {
             + b.other_pct
     }
 
-    fn sample(busy: f32, cpu: f32, mem: f32) -> crate::collectors::Tick {
+    fn sample(busy: f32, cpu: f32, mem: f32) -> crate::samples::Tick {
         let mut g = gpu(0, busy);
         g.mem_util_pct = Some(mem);
         tick(0, vec![g], Some(cpu))
@@ -224,7 +224,7 @@ mod tests {
         // Regression: any GPU over 60 % busy was "compute", so saturated
         // memory with idle tensor cores was never reported.
         let prof = |dram, tensor| ProfMetrics {
-            source: crate::collectors::ProfSource::Gpm,
+            source: crate::samples::ProfSource::Gpm,
             sm_active_pct: Some(95.0),
             sm_occupancy_pct: None,
             tensor_active_pct: tensor,

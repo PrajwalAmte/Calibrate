@@ -1,22 +1,27 @@
 #!/usr/bin/env node
-// Checks that the web planner and the command line give the same answers.
+// Checks a site built by build-site.sh.
 //
-//   node scripts/check-site.mjs <calibrate binary> <module.wasm> [prices.json]
+//   node scripts/check-site.mjs <calibrate binary> <site folder> [prices.json]
 //
-// Runs offline. Every case is planned by both, and the reports must be equal.
+// Runs offline. The planner and the report viewer must give the same answers as the
+// command line, the demo reports must say what the landing page says about them,
+// and links within the site must lead somewhere.
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { cost, createPlanner, duration, modelId } from "../site/planner.js";
+import { load } from "../site/calibrate.js";
+import { cost, createPlanner, duration, modelId } from "../site/plan/planner.js";
 
-const [binary, module, pricesFile] = process.argv.slice(2);
-if (!binary || !module) {
-  console.error("usage: check-site.mjs <calibrate binary> <module.wasm> [prices.json]");
+const [binary, site, pricesFile] = process.argv.slice(2);
+if (!binary || !site) {
+  console.error("usage: check-site.mjs <calibrate binary> <site folder> [prices.json]");
   process.exit(2);
 }
 
@@ -61,9 +66,11 @@ const cases = [
 ];
 
 const prices = pricesFile ? await readFile(pricesFile, "utf8") : JSON.stringify(PRICES);
-const planner = await createPlanner(readFile(module));
+const planner = await createPlanner(readFile(join(site, "plan/calibrate.wasm")));
 const work = await mkdtemp(join(tmpdir(), "calibrate-site-"));
 const run = promisify(execFile);
+// Away from the developer's own configuration.
+const env = { PATH: process.env.PATH, HOME: work, XDG_CONFIG_HOME: work, XDG_CACHE_HOME: work };
 
 async function commandLine(c, i) {
   const setup = { ...plain, ...c.setup };
@@ -82,14 +89,76 @@ async function commandLine(c, i) {
   if (c.rows) args.push("--dataset-rows", c.rows);
   if (c.utilization) args.push("--mfu", c.utilization);
   if (c.budget) args.push("--budget", c.budget);
-  // Away from the developer's own configuration.
-  const env = { PATH: process.env.PATH, HOME: work, XDG_CONFIG_HOME: work, XDG_CACHE_HOME: work };
   const { stdout } = await run(binary, args.map(String), { env });
   return [model, JSON.parse(stdout)];
 }
 
+const home = await readFile(join(site, "index.html"), "utf8");
+
+// What the landing page promises about each demo report.
+const demos = {
+  "slow-data": (s) => /input pipeline/i.test(s.finding.title) && Math.round(s.split.data_wait_pct / 10) === 5,
+  "memory-bound": (s) => /memory-bandwidth/i.test(s.finding.title) && Math.round(s.gpu_busy_pct) === 95 && Math.round(s.mfu_pct) === 12,
+  "uneven-gpus": (s) => /unevenly loaded/i.test(s.finding.title) && s.gpu_count === 4,
+  overheating: (s) => /thermal/i.test(s.finding.title),
+  "power-limit": (s) => /525 W of 700 W/.test(s.finding.title),
+  healthy: (s) => /no significant/i.test(s.finding.title) && Math.round(s.mfu_pct) === 54,
+};
+assert.deepEqual([...home.matchAll(/<li><a href="reports\/([\w-]+)\.html"/g)].map((m) => m[1]), Object.keys(demos));
+for (const [name, holds] of Object.entries(demos)) {
+  const html = await readFile(join(site, `reports/${name}.html`), "utf8");
+  const { title, summary } = JSON.parse(html.match(/<script id="data"[^>]*>(.*?)<\/script>/s)[1]);
+  assert.ok(title.startsWith("Simulated run"), `${name}: ${title}`);
+  assert.ok(holds(summary), `${name} no longer matches the landing page: ${summary.finding.title}`);
+}
+
+for (const page of ["index.html", "plan/index.html", "viewer/index.html"]) {
+  const html = await readFile(join(site, page), "utf8");
+  for (const [, link] of html.matchAll(/ (?:href|src)="(?!https:|data:)([^"]+)"/g)) {
+    const [path, id] = link.split("#");
+    let target = path ? join(site, dirname(page), path) : join(site, page);
+    if (path.endsWith("/")) target = join(target, "index.html");
+    const text = await readFile(target, "utf8");
+    if (id) assert.ok(text.includes(` id="${id}"`), `${page}: nothing is called ${link}`);
+  }
+}
+console.log("ok    demo reports and links");
+
+// Every raw trace in the tests, and two real recordings.
+const inRepository = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
+const fixtures = inRepository("tests/fixtures/");
+const recordings = [
+  ...(await readdir(fixtures)).filter((f) => f.endsWith(".jsonl")).map((f) => fixtures + f),
+  inRepository("evidence/calibrate/watch_hard.jsonl"),
+  inRepository("evidence/calibrate/watch_soft.jsonl"),
+];
+async function checkViewer() {
+  const code = await readFile(join(site, "viewer/calibrate.wasm"));
+  const policy = (await readFile(join(site, "viewer/index.html"), "utf8")).match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
+  await Promise.all(recordings.map(async (file) => {
+    const page = join(work, `${basename(file)}.html`);
+    await run(binary, ["report", "--offline", file, "--output", page, "--title", "A <title>"], { env });
+    const call = await load(code);
+    const { html, note } = call("report", '{"title":"A <title>"}\n', await readFile(file));
+    assert.ok(html === await readFile(page, "utf8"), `${file}: the viewer's report differs from the command line's`);
+    assert.equal(note, null, file);
+    for (const tag of ["script", "style"]) {
+      const inline = html.match(new RegExp(`<${tag}>(.*?)</${tag}>`, "s"))[1];
+      const hash = createHash("sha256").update(inline).digest("base64");
+      assert.ok(policy.includes(`${tag}-src 'self' 'sha256-${hash}'`), `the viewer's policy blocks the report's ${tag}`);
+    }
+  }));
+
+  const call = await load(code);
+  const recorded = await readFile(recordings.at(-1), "utf8");
+  assert.match(call("report", '{"title":""}\n', recorded.slice(0, -400)).note, /^line \d+ is incomplete/);
+  assert.throws(() => call("report", '{"title":""}\n', "hello"), { message: "not a calibrate recording" });
+  console.log(`ok    all ${recordings.length} recordings give the command line's report in the viewer`);
+}
+
 let failed = 0;
 try {
+  await checkViewer();
   await Promise.all(cases.map(async (c, i) => {
     try {
       const [id, expected] = await commandLine(c, i);

@@ -1,7 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
 
-mod analysis;
 mod bench;
 mod cli;
 mod collectors;

@@ -1,0 +1,102 @@
+/* Hallmark · v2.0.0 · genre: modern-minimal · theme: the project's own (assets/report.html) · hero: Banner · job: sign up, the install in the hero and at the close · nav: edge-aligned, three destinations · footer: colophon · signature: the headline is the chart, each number over the bar it measures · surface: absolute */
+/* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V3 · weakest: V, it keeps the planner's palette and system font so both pages and the reports read as one product */
+
+:root {
+  --text-hero: clamp(3.25rem, 9.5vw, 6.5rem);
+  --text-section: clamp(1.875rem, 3.8vw, 2.75rem);
+  --text-title: 1.375rem;
+  --text-lead: 1.25rem;
+  --gap: clamp(80px, 11vw, 136px);
+}
+
+html { scroll-padding-top: 24px; }
+section { margin-top: var(--gap); }
+h2 { font-size: var(--text-section); line-height: 1.12; letter-spacing: -0.02em; text-wrap: balance; }
+h3 { margin: 0; font-size: var(--text-title); line-height: 1.25; letter-spacing: -0.01em; }
+.lead { font-size: var(--text-lead); line-height: 1.45; max-width: 34em; }
+.head { display: grid; gap: 12px; margin-bottom: 40px; }
+.head .lead, .band .lead { color: var(--muted); }
+ul, dl, dd { margin: 0; padding: 0; list-style: none; }
+
+/* Hero: the full width of each bar is 100%. */
+.hero { margin-top: 0; padding-top: clamp(32px, 5vw, 56px); }
+h1 { display: grid; font-size: var(--text-hero); font-weight: 700; line-height: 1.05; letter-spacing: -0.04em; word-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+.meter { height: clamp(24px, 3.4vw, 40px); margin: 12px 0 28px; border-radius: var(--radius-s); background: linear-gradient(var(--fill), var(--fill)) no-repeat 0 0 / var(--share) 100% var(--track); }
+.busy { --fill: var(--rest); --share: 95%; --track: var(--sunken); }
+.used { --fill: var(--s1); --share: 8%; --track: var(--sunken); }
+.hero-foot { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px 64px; align-items: start; margin-top: 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+
+/* Demo reports */
+.demo { display: grid; grid-template-columns: minmax(0, 280px) minmax(0, 1fr); gap: 32px; align-items: start; }
+.runs { border-top: 1px solid var(--rule); }
+.runs li { border-bottom: 1px solid var(--rule); }
+.runs a { display: grid; padding: 12px; color: var(--ink); text-decoration: none; }
+.runs b { font-weight: 600; }
+.runs span { color: var(--muted); font-size: var(--text-s); }
+.runs [aria-current] { background: var(--accent); color: var(--on-accent); }
+.runs [aria-current] span { color: inherit; }
+.runs a:focus-visible { outline-offset: -4px; }
+.runs [aria-current]:focus-visible { outline-color: var(--on-accent); }
+.preview iframe { scroll-margin-top: 16px; display: block; width: 100%; height: 540px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--page); }
+.preview p { margin-top: 12px; }
+
+/* Commands */
+.commands { border-top: 1px solid var(--rule); }
+.commands > div { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) minmax(0, 4fr); gap: 8px 32px; align-items: baseline; padding-block: 24px; border-bottom: 1px solid var(--rule); }
+.commands dt { font-size: var(--text-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; }
+.commands dd + dd { color: var(--muted); }
+
+/* Before and after */
+.change { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 40px 64px; align-items: center; }
+.change > div { display: grid; gap: 16px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { height: 56px; padding: 0 0 0 16px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; }
+thead th { height: 40px; color: var(--muted); font-size: var(--text-s); font-weight: 400; }
+tbody th { padding-left: 0; font-weight: 400; text-align: left; white-space: normal; }
+tbody td:last-child { font-weight: 650; }
+
+/* Where numbers come from */
+.sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
+.sources li { display: grid; gap: 8px; align-content: start; padding-top: 20px; border-top: 2px solid var(--ink); }
+.sources p { color: var(--muted); }
+.after { margin-top: 32px; }
+
+/* Planner */
+.band { padding-block: 72px; color: var(--ink); background: var(--surface); border-block: 1px solid var(--rule); }
+.band .wrap { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 32px 64px; align-items: center; }
+.band .wrap > div { display: grid; gap: 12px; }
+form { display: grid; gap: 8px; }
+label { font-size: var(--text-s); font-weight: 600; }
+input { width: 100%; height: 48px; padding: 0 16px; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-s); }
+form .button { min-height: 48px; margin-top: 4px; }
+
+/* Install */
+.install { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 40px 64px; align-items: start; }
+.binaries { display: grid; gap: 16px; }
+.commands-to-copy { display: grid; gap: 28px; }
+.commands-to-copy li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.commands-to-copy h3 { grid-column: 1 / -1; }
+.commands-to-copy .command { margin: 0; }
+.commands-to-copy .button { min-width: 96px; min-height: 48px; }
+footer { margin-top: var(--gap); }
+.links { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.links a { padding-block: 4px; }
+
+@media (hover: hover) {
+  .runs a:not([aria-current]):hover { background: var(--sunken); }
+}
+@media (max-width: 900px) {
+  .hero-foot, .demo, .change, .band .wrap, .install { grid-template-columns: minmax(0, 1fr); }
+  .commands > div { grid-template-columns: minmax(0, 1fr); }
+  .sources { grid-template-columns: minmax(0, 1fr); }
+  .runs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; border-top: 0; }
+  .band { padding-block: 56px; }
+}
+@media (max-width: 600px) {
+  .actions .button { flex: 1 1 auto; }
+  .commands-to-copy li { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .commands-to-copy .command { width: 100%; }
+  th, td { padding-left: 8px; }
+  tbody th, tbody td { font-size: var(--text-s); }
+}

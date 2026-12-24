@@ -657,6 +657,12 @@ fn run_reports_a_command_that_cannot_start() {
         .stderr(predicate::str::contains("cannot start"));
 }
 
+/// Snapshots carry the version of the core crate.
+#[test]
+fn both_crates_have_the_same_version() {
+    assert_eq!(calibrate_core::VERSION, env!("CARGO_PKG_VERSION"));
+}
+
 // ── calibrate report / compare ───────────────────────────────────────────────
 
 #[test]

@@ -1,0 +1,94 @@
+/* Hallmark · v2.0.0 · shape: app screen · theme: the project's own (assets/report.html) · signature: the memory bar drawn on the card it has to fit */
+/* Hallmark · pre-emit critique: P4 H4 E4 S5 R5 V3 · weakest: V, it shares the report's palette on purpose so both read as one product */
+
+.intro { display: grid; gap: 4px; padding-block: 28px 20px; }
+.intro p { color: var(--muted); }
+.layout { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 32px; align-items: start; }
+
+/* Form */
+.panel { display: grid; gap: 12px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 20px; }
+.field { border: 0; min-width: 0; }
+.field > label, legend, .label-row label { display: block; font-size: var(--text-s); font-weight: 600; margin-bottom: 4px; }
+.label-row { display: flex; justify-content: space-between; font-size: var(--text-s); font-variant-numeric: tabular-nums; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.help { min-height: 1.4em; margin-top: 4px; font-size: 0.8125rem; line-height: 1.4; color: var(--muted); }
+.help.bad { color: var(--error); }
+input[type="text"], input[type="number"], select {
+  width: 100%; height: 40px; padding: 0 12px; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--edge); border-radius: var(--radius-s); outline: 2px solid transparent; outline-offset: -2px;
+}
+input[type="text"]:focus-visible, input[type="number"]:focus-visible, select:focus-visible { outline-color: var(--accent); }
+input[aria-invalid="true"] { border-color: var(--error); }
+input::placeholder { color: var(--muted); }
+input[type="range"] { width: 100%; height: 28px; margin: 0; accent-color: var(--accent); }
+.choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--edge); border-radius: var(--radius-s); overflow: clip; }
+.choices label { position: relative; }
+.choices label + label { border-left: 1px solid var(--edge); }
+.choices input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.choices span { display: grid; place-items: center; height: 38px; }
+.choices input:checked + span { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.choices input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: -4px; }
+details { border-top: 1px solid var(--rule); padding-top: 4px; }
+summary { display: flex; align-items: center; min-height: 40px; cursor: pointer; font-size: var(--text-s); font-weight: 600; color: var(--accent); }
+summary::after { content: ""; width: 7px; height: 7px; margin: -4px 0 0 12px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+details[open] summary::after { margin-top: 4px; transform: rotate(225deg); }
+details .field { margin-top: 8px; }
+
+/* Results */
+.results { min-width: 0; }
+#plan { display: grid; gap: 36px; transition: opacity var(--fast); }
+.results[aria-busy="true"] #plan, #plan.stale { opacity: 0.55; }
+.figure { font-size: var(--text-figure); font-weight: 650; line-height: 1.15; letter-spacing: -0.025em; }
+.answer .quiet { margin-top: 8px; max-width: 75ch; }
+.answer .quiet:empty { display: none; }
+
+/* The card: its full width is the memory of the smallest card that fits. */
+.card-bar { display: flex; gap: 2px; height: 28px; margin: 8px 0 12px; background: var(--sunken); border-radius: var(--radius-s); }
+.card-bar span { min-width: 2px; border-radius: 4px; }
+.card-bar span:hover { filter: brightness(1.12); }
+.free { display: grid; align-items: center; justify-content: end; padding-right: 8px; color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+.card-bar span.free:hover { filter: none; }
+.parts { border-collapse: collapse; width: 100%; font-size: var(--text-s); }
+.parts tbody { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 28px; }
+.parts tr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.parts th { display: flex; align-items: center; gap: 8px; font-weight: 400; text-align: left; }
+.parts td { font-variant-numeric: tabular-nums; }
+.key { flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.k1 { background: var(--s1); } .k2 { background: var(--s2); } .k3 { background: var(--s3); }
+.k4 { background: var(--s4); } .k5 { background: var(--s5); } .k6 { background: var(--rest); }
+#memory-notes { margin-top: 12px; }
+
+#offers-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--text-s); }
+#offers-table th, #offers-table td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: baseline; }
+#offers-table thead th { color: var(--muted); font-weight: 400; white-space: nowrap; }
+#offers-table tbody th { font-weight: 600; }
+#offers-table .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#offers-table tr > :last-child { padding-right: 0; }
+#offers-all { margin-top: 12px; }
+#offers-table small { display: block; color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
+
+.skeleton { display: grid; gap: 20px; }
+.skeleton i { height: 84px; background: var(--sunken); border-radius: var(--radius); }
+.skeleton i:last-child { height: 220px; }
+
+#tip { position: fixed; left: 0; top: 0; z-index: 2; padding: 4px 8px; font-size: 0.8125rem; white-space: nowrap; color: var(--ink); background: var(--surface); border: 1px solid var(--edge); border-radius: var(--radius-s); pointer-events: none; }
+
+@media (max-width: 860px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  input[type="text"], input[type="number"], select { height: 44px; }
+  .choices span { height: 42px; }
+  summary { min-height: 44px; }
+}
+@media (max-width: 600px) {
+  .figure { font-size: 2.25rem; }
+  .parts tbody { grid-template-columns: minmax(0, 1fr); }
+  /* One block per offer: GPU and cost first, the rest underneath. */
+  #offers-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #offers-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding-block: 12px; border-bottom: 1px solid var(--rule); }
+  #offers-table tbody th, #offers-table td { padding: 0; border: 0; }
+  #offers-table .cost { grid-area: 1 / 2; font-weight: 600; }
+  #offers-table .provider, #offers-table .memory { grid-column: 1; text-align: left; color: var(--muted); }
+  #offers-table .time { grid-area: 2 / 2; }
+  #offers-table .hourly { grid-area: 3 / 2; color: var(--muted); }
+  #offers-table .hourly .sr { position: static; clip-path: none; }
+}

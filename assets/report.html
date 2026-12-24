@@ -178,7 +178,7 @@ if (s.split) {
 function niceMax(v) {
   if (v <= 0) return 1;
   const p = Math.pow(10, Math.floor(Math.log10(v)));
-  return [1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= v * 1.05);
+  return [1, 2, 2.5, 5, 10, 20].map((m) => m * p).find((m) => m >= v * 1.05);
 }
 function chart(title, key, format, fixedMax) {
   const pts = s.points.filter((p) => known(p[key]));

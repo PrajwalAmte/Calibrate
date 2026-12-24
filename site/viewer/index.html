@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- A report opens in a frame, which inherits this policy. build-site.sh fills in the hashes of the report's own script and style (assets/report.html), so no other inline code can run. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'REPORT_SCRIPT'; style-src 'self' 'REPORT_STYLE'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open a recording | calibrate</title>
+<meta name="description" content="Turn a calibrate recording into a report in your browser. The file stays on your computer.">
+<meta property="og:title" content="Open a calibrate recording">
+<meta property="og:description" content="See the full report in your browser. The file stays on your computer.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232370cd'/%3E%3Cpath d='M3 6h6v4H3zM10 6h3v4h-3z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="viewer.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="wordmark" href="../">calibrate</a>
+    <nav aria-label="Main">
+      <a href="../plan/">Planner</a>
+      <a href="./" aria-current="page">Viewer</a>
+      <a href="../#install">Install</a>
+      <a href="https://github.com/PrajwalAmte/Calibrate">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="column toolbar" id="toolbar" hidden>
+    <p id="name" tabindex="-1"></p>
+    <a class="button" id="save">Save as HTML</a>
+    <button class="button quiet-button" type="button" data-choose>Open another</button>
+  </div>
+  <div class="column"><p class="notice" id="status" role="status" hidden></p></div>
+
+  <div class="column start" id="start">
+    <div class="intro">
+      <h1>Open a recording</h1>
+      <p>See the full report of a run you recorded. The file stays on your computer: this page reads it and sends it nowhere.</p>
+    </div>
+    <noscript><p class="notice">The viewer runs in your browser and needs JavaScript. The command line makes the same report: <code>calibrate report run.jsonl</code>.</p></noscript>
+    <div class="drop">
+      <button class="button" type="button" data-choose>Choose a file</button>
+      <p class="quiet">or drop it anywhere on this page</p>
+    </div>
+    <section aria-labelledby="record-title">
+      <h2 id="record-title">No recording yet?</h2>
+      <p>Add <code>--record</code> to your next run:</p>
+      <pre class="command" tabindex="0" aria-label="Record a run"><code>calibrate run --record run.jsonl -- python train.py</code></pre>
+      <p class="quiet">Raw traces from <code>--record-raw</code> open too. Or look at the <a href="../#reports">demo reports</a> first.</p>
+    </section>
+  </div>
+  <input id="file" type="file" hidden>
+  <div id="report"></div>
+</main>
+
+<footer class="column">
+  <p>The report comes from the same code as <code>calibrate report</code>. <a href="https://github.com/PrajwalAmte/Calibrate/blob/main/docs/metrics.md">How each metric works</a></p>
+</footer>
+</body>
+</html>

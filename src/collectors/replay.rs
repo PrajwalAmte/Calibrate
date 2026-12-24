@@ -6,31 +6,17 @@
 //! lets the analysis be regression-tested against real traces.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result};
+use calibrate_core::trace::{self, TraceHeader, TRACE_FORMAT_VERSION};
 
 use crate::collectors::runner::RunnerInfo;
-use crate::collectors::{GpuScope, Tick};
-
-pub const TRACE_FORMAT_VERSION: u32 = 1;
-
-/// First line of a trace file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TraceHeader {
-    pub calibrate_trace: u32,
-    pub calibrate_version: String,
-    pub backend: String,
-    pub metrics_source: String,
-    pub scope: GpuScope,
-    #[serde(default)]
-    pub interval_secs: Option<f64>,
-}
+use crate::collectors::Tick;
 
 /// Appends ticks to a JSONL trace.
 pub struct TraceWriter {
@@ -62,38 +48,10 @@ impl TraceWriter {
     }
 }
 
-/// Load a whole trace (header optional, for hand-written fixtures).
+/// Load a whole trace.
 pub fn load(path: &Path) -> Result<(Option<TraceHeader>, Vec<Tick>)> {
     let file = File::open(path).with_context(|| format!("opening trace {}", path.display()))?;
-    let mut header = None;
-    let mut ticks = Vec::new();
-    for (n, line) in BufReader::new(file).lines().enumerate() {
-        let line = line?;
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if n == 0 && line.contains("\"calibrate_trace\"") {
-            let h: TraceHeader = serde_json::from_str(line)
-                .with_context(|| format!("{}: invalid trace header", path.display()))?;
-            if h.calibrate_trace > TRACE_FORMAT_VERSION {
-                bail!(
-                    "trace format v{} is newer than this calibrate supports (v{})",
-                    h.calibrate_trace,
-                    TRACE_FORMAT_VERSION
-                );
-            }
-            header = Some(h);
-            continue;
-        }
-        let tick: Tick = serde_json::from_str(line)
-            .with_context(|| format!("{}:{}: invalid tick", path.display(), n + 1))?;
-        ticks.push(tick);
-    }
-    if ticks.is_empty() {
-        bail!("trace {} contains no samples", path.display());
-    }
-    Ok((header, ticks))
+    trace::read(BufReader::new(file)).with_context(|| format!("reading {}", path.display()))
 }
 
 /// Stream a trace into a channel. `speed` 0 = as fast as possible,
@@ -153,6 +111,7 @@ pub fn spawn(
 mod tests {
     use super::*;
     use crate::collectors::testing::{gpu, tick};
+    use crate::collectors::GpuScope;
 
     #[test]
     fn round_trips_through_a_file() {

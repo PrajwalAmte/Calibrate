@@ -1,20 +1,11 @@
 use std::io::Write;
 
 use crate::output::OutputRenderer;
-use crate::session::state::{SessionSnapshot, SCHEMA_VERSION};
+use crate::session::state::{snapshot_line, SessionSnapshot, SCHEMA_VERSION};
 
 /// Newline-delimited JSON on stdout: one `{"event":"snapshot",...}` object per
 /// tick and a final `{"event":"session_end",...}`.
 pub struct JsonRenderer;
-
-/// Serialize a snapshot as a tagged JSON line.
-pub fn snapshot_line(snapshot: &SessionSnapshot) -> serde_json::Result<String> {
-    let mut v = serde_json::to_value(snapshot)?;
-    if let Some(obj) = v.as_object_mut() {
-        obj.insert("event".into(), "snapshot".into());
-    }
-    serde_json::to_string(&v)
-}
 
 pub fn session_end_line(snapshot: Option<&SessionSnapshot>) -> String {
     let body = match snapshot {

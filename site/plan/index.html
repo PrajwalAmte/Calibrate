@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://huggingface.co; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tuning cost and GPU memory planner | calibrate</title>
+<meta name="description" content="See how much GPU memory a fine-tuning run needs, how long it takes and what it costs on current cloud GPUs.">
+<meta property="og:title" content="What will this fine-tune cost?">
+<meta property="og:description" content="GPU memory, training time and cost for any Hugging Face model, on current cloud GPUs.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232370cd'/%3E%3Cpath d='M3 6h6v4H3zM10 6h3v4h-3z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="plan.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="wordmark" href="../">calibrate</a>
+    <nav aria-label="Main">
+      <a href="./" aria-current="page">Planner</a>
+      <a href="../viewer/">Viewer</a>
+      <a href="../#install">Install</a>
+      <a href="https://github.com/PrajwalAmte/Calibrate">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="intro">
+    <h1>What will this fine-tune cost?</h1>
+    <p>GPU memory, training time and price for a model on Hugging Face, or your own.</p>
+  </div>
+
+  <noscript><p class="notice">The planner runs in your browser and needs JavaScript. The command line does the same: <code>calibrate plan --help</code>.</p></noscript>
+
+  <div class="layout">
+    <form id="form" class="panel" novalidate aria-label="Training run">
+      <div class="field">
+        <label for="model">Model</label>
+        <input id="model" name="model" type="text" list="models" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="organisation/model" aria-describedby="model-help">
+        <datalist id="models"></datalist>
+        <p class="help" id="model-help" aria-live="polite"></p>
+      </div>
+
+      <fieldset class="field">
+        <legend>Method</legend>
+        <div class="choices">
+          <label><input type="radio" name="method" value="lora"><span>LoRA</span></label>
+          <label><input type="radio" name="method" value="qlora"><span>QLoRA</span></label>
+          <label><input type="radio" name="method" value="full"><span>Full</span></label>
+        </div>
+        <p class="help" id="method-help"></p>
+      </fieldset>
+
+      <div class="field">
+        <label for="rows">Training examples</label>
+        <input id="rows" name="rows" type="number" inputmode="numeric" min="1" max="1000000000" step="1" autocomplete="off" aria-describedby="rows-help">
+        <p class="help" id="rows-help" data-help="Leave empty to see memory only."></p>
+      </div>
+
+      <div class="pair">
+        <div class="field">
+          <label for="tokens">Tokens per example</label>
+          <input id="tokens" name="tokens" type="number" inputmode="numeric" min="1" max="1000000" step="1" required autocomplete="off" aria-describedby="tokens-help">
+          <p class="help" id="tokens-help" data-help="After padding."></p>
+        </div>
+        <div class="field">
+          <label for="epochs">Epochs</label>
+          <input id="epochs" name="epochs" type="number" inputmode="numeric" min="1" max="1000" step="1" required autocomplete="off" aria-describedby="epochs-help">
+          <p class="help" id="epochs-help" data-help="Passes over the data."></p>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="label-row">
+          <label for="utilization">GPU utilization (MFU)</label>
+          <output id="utilization-value" for="utilization"></output>
+        </div>
+        <input id="utilization" name="utilization" type="range" min="5" max="70" step="1" aria-describedby="utilization-help">
+        <p class="help" id="utilization-help">30% is a guess. <code>calibrate run</code> measures yours.</p>
+      </div>
+
+      <details id="more">
+        <summary>More options</summary>
+        <div class="field">
+          <label for="params">Parameters, in billions</label>
+          <input id="params" name="params" type="number" inputmode="decimal" min="0.001" max="10000" step="any" autocomplete="off" aria-describedby="params-help">
+          <p class="help" id="params-help" data-help="For a model that is not on Hugging Face."></p>
+        </div>
+        <div class="field">
+          <label for="library">Memory-saving library</label>
+          <select id="library" name="library" aria-describedby="library-help">
+            <option value="none">None</option>
+            <option value="unsloth">Unsloth</option>
+            <option value="deepspeed">DeepSpeed ZeRO-3</option>
+          </select>
+          <p class="help" id="library-help"></p>
+        </div>
+        <div class="field">
+          <label for="weights">Base model weights</label>
+          <select id="weights" name="weights" aria-describedby="weights-help">
+            <option value="None">16-bit</option>
+            <option value="8bit">8-bit</option>
+          </select>
+          <p class="help" id="weights-help"></p>
+        </div>
+        <div class="pair">
+          <div class="field">
+            <label for="batch">Batch size per GPU</label>
+            <input id="batch" name="batch" type="number" inputmode="numeric" min="1" max="4096" step="1" required autocomplete="off" aria-describedby="batch-help">
+            <p class="help" id="batch-help"></p>
+          </div>
+          <div class="field">
+            <label for="budget">Budget, in USD</label>
+            <input id="budget" name="budget" type="number" inputmode="decimal" min="0.01" max="100000000" step="any" autocomplete="off" aria-describedby="budget-help">
+            <p class="help" id="budget-help"></p>
+          </div>
+        </div>
+      </details>
+    </form>
+
+    <div id="results" class="results" aria-busy="true">
+      <p id="notice" class="notice" role="status" hidden></p>
+
+      <div id="plan" hidden>
+        <section class="answer" aria-labelledby="answer-title">
+          <h2 id="answer-title"></h2>
+          <p class="figure" id="answer-figure"></p>
+          <p id="answer-detail"></p>
+          <p class="quiet" id="answer-alternative"></p>
+        </section>
+
+        <section class="memory" aria-labelledby="memory-title">
+          <h2 id="memory-title">Memory on one GPU</h2>
+          <p id="memory-summary"></p>
+          <div class="card-bar" id="memory-bar" role="group" aria-label="What fills the memory"></div>
+          <table class="parts">
+            <thead class="sr"><tr><th scope="col">Part</th><th scope="col">GiB</th></tr></thead>
+            <tbody id="memory-parts"></tbody>
+          </table>
+          <p class="quiet" id="memory-notes"></p>
+        </section>
+
+        <section class="offers" aria-labelledby="offers-title">
+          <h2 id="offers-title">Where it fits</h2>
+          <p class="quiet" id="offers-summary"></p>
+          <table id="offers-table">
+            <thead>
+              <tr>
+                <th scope="col">GPU</th>
+                <th scope="col">Provider</th>
+                <th scope="col" class="n">Memory</th>
+                <th scope="col" class="n">Per hour</th>
+                <th scope="col" class="n">Time</th>
+                <th scope="col" class="n">Cost</th>
+              </tr>
+            </thead>
+            <tbody id="offers"></tbody>
+          </table>
+          <button type="button" class="button quiet-button" id="offers-all" hidden></button>
+        </section>
+
+        <section aria-labelledby="command-title">
+          <h2 id="command-title">Run this plan with live prices</h2>
+          <p>The command line fetches prices as you ask, and then measures the real job with <code>calibrate run</code>.</p>
+          <pre class="command" tabindex="0" aria-label="Command"><code id="command"></code></pre>
+          <button type="button" class="button" id="copy">Copy command</button>
+        </section>
+      </div>
+
+      <div id="skeleton" class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+</main>
+
+<footer class="wrap">
+  <p>These are estimates, not quotes. Each range runs from 20% below to 50% above the calculated time. Check the price before you rent. Model names are looked up on Hugging Face. Everything else stays in your browser.</p>
+  <p><a href="https://github.com/PrajwalAmte/Calibrate#calibrate-plan">How the estimates work</a></p>
+</footer>
+<div id="tip" role="presentation" hidden></div>
+</body>
+</html>

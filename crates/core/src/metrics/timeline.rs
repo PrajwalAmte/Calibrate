@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::collectors::StepEvent;
+use crate::samples::StepEvent;
 
 /// Less than this is too short to judge.
 const MIN_OBSERVED_SECS: f64 = 30.0;

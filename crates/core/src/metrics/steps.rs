@@ -7,8 +7,8 @@
 
 use serde::Serialize;
 
-use crate::collectors::StepEvent;
 use crate::metrics::window::TickWindow;
+use crate::samples::StepEvent;
 
 /// Steps at the start of a run excluded as warm-up (by the hook's step number,
 /// so a watcher attaching mid-run keeps everything).
@@ -140,7 +140,7 @@ pub fn compute(window: &TickWindow) -> Option<StepStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collectors::testing::tick;
+    use crate::samples::testing::tick;
 
     fn ev(pid: u32, step: u64, step_s: f64, tokens: Option<u64>) -> StepEvent {
         StepEvent {

@@ -1,16 +1,16 @@
 name: Site
 
-# The web planner on GitHub Pages. Needs Settings > Pages > Source set to
-# "GitHub Actions" once.
+# The website on GitHub Pages: landing page, demo reports, planner and report
+# viewer. Needs Settings > Pages > Source set to "GitHub Actions" once.
 on:
   push:
     branches: [main]
     paths:
       - "site/**"
       - "crates/**"
-      - "src/plan/**"
-      - "src/commands/pr*.rs"
-      - "assets/fallback_specs.json"
+      - "src/**"
+      - "assets/**"
+      - "tests/fixtures/**"
       - "scripts/*-site.*"
       - "Cargo.*"
       - ".github/workflows/site.yml"
@@ -18,9 +18,9 @@ on:
     paths:
       - "site/**"
       - "crates/**"
-      - "src/plan/**"
-      - "src/commands/pr*.rs"
-      - "assets/fallback_specs.json"
+      - "src/**"
+      - "assets/**"
+      - "tests/fixtures/**"
       - "scripts/*-site.*"
       - "Cargo.*"
       - ".github/workflows/site.yml"
@@ -57,8 +57,8 @@ jobs:
           # If every provider is down, keep the prices already online.
           SITE_URL: ${{ steps.pages.outputs.base_url }}
         run: ./scripts/build-site.sh target/site
-      - name: Same answers as the command line
-        run: node scripts/check-site.mjs target/debug/calibrate target/site/calibrate.wasm
+      - name: Same answers as the command line, demo reports and links
+        run: node scripts/check-site.mjs target/debug/calibrate target/site
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

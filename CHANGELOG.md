@@ -7,9 +7,13 @@ versioned separately (see `docs/json-schema.md`).
 
 ### Added
 
+- A website with demo reports: https://prajwalamte.github.io/Calibrate/.
 - A web planner: `calibrate plan` in the browser, at
-  https://prajwalamte.github.io/Calibrate/. It runs the same code as the command
-  line. Its prices are a list refreshed every six hours.
+  https://prajwalamte.github.io/Calibrate/plan/. It runs the same code as the
+  command line. Its prices are a list refreshed every six hours.
+- A report viewer: open a recording in the browser, at
+  https://prajwalamte.github.io/Calibrate/viewer/, and get the same page as
+  `calibrate report`. The file is not uploaded.
 - `calibrate prices` saves current cloud GPU prices to a file for
   `plan --prices-file`.
 
@@ -23,6 +27,8 @@ versioned separately (see `docs/json-schema.md`).
   offers appear.
 - `plan --budget` recommended a GPU of unknown speed when everything with an
   estimate was over budget. It now says that nothing fits.
+- Charts in reports were empty, with "NaN" on the axis, when their highest value
+  was just below a power of ten, such as 9.7 GiB or 97 samples per second.
 
 ## [0.4.0]
 

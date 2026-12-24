@@ -1,6 +1,6 @@
 [package]
 name = "calibrate-web"
-description = "The calibrate planner as a WebAssembly module for the project site"
+description = "The calibrate planner and reports as a WebAssembly module for the project site"
 version = "0.4.0"
 edition = "2021"
 license = "MIT"
@@ -10,6 +10,12 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+
+# The website loads one module per page, each with only its own code.
+[features]
+default = ["planner", "viewer"]
+planner = []
+viewer = []
 
 [dependencies]
 anyhow = "1"

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::collectors::{StepEvent, Tick};
+use crate::samples::{StepEvent, Tick};
 
 /// Analysis horizon: the last five minutes.
 pub const WINDOW_SPAN_MS: u64 = 5 * 60 * 1000;
@@ -72,7 +72,7 @@ impl TickWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collectors::testing::{gpu, tick};
+    use crate::samples::testing::{gpu, tick};
 
     #[test]
     fn evicts_by_count() {

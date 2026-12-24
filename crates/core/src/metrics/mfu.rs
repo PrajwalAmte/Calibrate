@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-use crate::collectors::GpuSample;
 use crate::gpu_specs::ResolvedSpec;
 use crate::metrics::window::{TickWindow, MIN_RELIABLE_SAMPLES};
+use crate::samples::GpuSample;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,9 +280,9 @@ fn instrumented(window: &TickWindow, total_peak: Option<f64>) -> Option<MfuEstim
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collectors::testing::{gpu, tick};
-    use crate::collectors::{ProfMetrics, ProfSource, StepEvent};
     use crate::gpu_specs::SpecDb;
+    use crate::samples::testing::{gpu, tick};
+    use crate::samples::{ProfMetrics, ProfSource, StepEvent};
 
     fn specs_for(name: &str) -> HashMap<String, ResolvedSpec> {
         HashMap::from([(name.to_string(), SpecDb::builtin().resolve(name))])

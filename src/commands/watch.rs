@@ -18,7 +18,7 @@ use crate::output::{NullRenderer, OutputRenderer};
 use crate::process::attach::{self, ContainerContext};
 use crate::process::discover;
 use crate::session::lifecycle::{MonitoringSession, SessionConfig};
-use crate::session::state::{new_snapshot_channel, SessionSnapshot};
+use crate::session::state::{new_snapshot_channel, snapshot_line, SessionSnapshot};
 
 /// Settings after merging flags, environment and the config file.
 #[derive(Debug, Clone)]
@@ -215,6 +215,7 @@ pub async fn monitor(
             backend: info.backend.clone(),
             metrics_source: info.metrics_source.clone(),
             scope: info.scope,
+            hostname: crate::util::hostname(),
             cost_per_hour: s.cost_per_hour,
             target_mfu: s.target_mfu,
             warnings,
@@ -271,7 +272,7 @@ pub async fn monitor(
             msg = stream_rx.recv_async() => match msg {
                 Ok(snap) => {
                     if let Some(w) = snap_writer.as_mut() {
-                        if let Ok(line) = crate::output::json::snapshot_line(&snap) {
+                        if let Ok(line) = snapshot_line(&snap) {
                             let _ = writeln!(w, "{line}").and_then(|_| w.flush());
                         }
                     }

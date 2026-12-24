@@ -330,7 +330,8 @@ pub(crate) mod tests {
     use crate::collectors::testing::{gpu, tick};
     use crate::collectors::GpuScope;
     use crate::gpu_specs::SpecDb;
-    use crate::session::lifecycle::{Analyzer, SessionConfig};
+    use crate::session::lifecycle::SessionConfig;
+    use calibrate_core::session::analyzer::Analyzer;
 
     pub fn sample_snapshot() -> SessionSnapshot {
         let cfg = SessionConfig {
@@ -339,6 +340,7 @@ pub(crate) mod tests {
             backend: "nvml".into(),
             metrics_source: "nvml".into(),
             scope: GpuScope::Process,
+            hostname: "host".into(),
             cost_per_hour: Some(2.0),
             target_mfu: None,
             warnings: vec![],

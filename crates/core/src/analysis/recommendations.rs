@@ -10,9 +10,9 @@
 use serde::Serialize;
 
 use crate::analysis::bottleneck::Bottleneck;
-use crate::collectors::PowerLimit;
 use crate::metrics::steps::StepStats;
 use crate::metrics::timeline::WallClock;
+use crate::samples::PowerLimit;
 
 /// Which device API the workload uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

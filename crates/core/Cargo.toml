@@ -1,6 +1,6 @@
 [package]
 name = "calibrate-core"
-description = "GPU specs and fine-tuning estimates behind calibrate. No I/O, so it also runs in a browser."
+description = "The analysis, reports and fine-tuning estimates behind calibrate. No I/O, so it also runs in a browser."
 version = "0.4.0"
 edition = "2021"
 license = "MIT"
@@ -11,9 +11,13 @@ publish = false
 [features]
 # Lets the planning options be used as command-line values.
 clap = ["dep:clap"]
+# Sample builders for unit tests in other crates.
+testing = []
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"], optional = true }
+hdrhistogram = { version = "7", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tracing = { version = "0.1", default-features = false }

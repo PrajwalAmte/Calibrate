@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use super::Summary;
 
-const TEMPLATE: &str = include_str!("../../assets/report.html");
+const TEMPLATE: &str = include_str!("../../../../assets/report.html");
 const PLACEHOLDER: &str = "__CALIBRATE_DATA__";
 
 #[derive(serde::Serialize)]
@@ -24,13 +24,15 @@ pub fn render(summary: &Summary, title: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::report::{load, TraceOptions};
+    use crate::gpu_specs::SpecDb;
+    use crate::report::{read, TraceOptions};
 
     #[test]
     fn embeds_data_safely_and_needs_nothing_from_the_network() {
-        let trace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/hooked_instrumented.jsonl");
-        let mut s = load(&trace, TraceOptions::default()).unwrap();
+        let trace: &[u8] = include_bytes!("../../../../tests/fixtures/hooked_instrumented.jsonl");
+        let mut s = read(trace, TraceOptions::default(), SpecDb::builtin)
+            .unwrap()
+            .summary;
         s.gpu_name = "</script><script>alert(1)</script>".into();
         let page = render(&s, "<b>t</b>").unwrap();
         assert!(!page.contains(PLACEHOLDER));

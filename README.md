@@ -16,7 +16,9 @@ calibrate bench --model ./my-model-dir --batch-sizes 1,8
 calibrate plan  --model meta-llama/Llama-3.1-8B --method qlora --dataset-rows 50000
 ```
 
-**[Plan a fine-tuning run in your browser](https://prajwalamte.github.io/Calibrate/)**, with nothing to install.
+In your browser, with nothing to install: **[see demo reports](https://prajwalamte.github.io/Calibrate/#reports)**,
+**[plan a fine-tuning run](https://prajwalamte.github.io/Calibrate/plan/)** or
+**[open a recording](https://prajwalamte.github.io/Calibrate/viewer/)**.
 
 ---
 
@@ -160,6 +162,10 @@ figures, where the time went, MFU, throughput, GPU use and memory over time,
 and the recommendation. Send it to a teammate or attach it to a pull request.
 Its title carries the script name only, never your command's arguments, and the
 page does not include the hostname.
+
+`calibrate report before.jsonl` makes the same page from a recording. So does the
+[report viewer](https://prajwalamte.github.io/Calibrate/viewer/) in a browser,
+without uploading the file.
 
 Change something, record again, and compare:
 
@@ -310,12 +316,14 @@ cargo test --workspace              # unit + binary-level tests (offline)
 ./scripts/test-all.sh               # strict release smoke test
 (cd python && python3 -m unittest discover -s tests)
 ./scripts/gpu-validation.sh         # on an NVIDIA machine: validate estimators, record real traces
-./scripts/build-site.sh             # the web planner, into target/site
+./scripts/build-site.sh             # the website, into target/site
 ```
 
-The planner and the GPU table live in `crates/core`, which does no I/O. The command
-line uses it directly and the [web planner](site) runs it as WebAssembly
-(`crates/web`); `scripts/check-site.mjs` checks that both give the same answers.
+The analysis, reports, planner and GPU table live in `crates/core`, which does no
+I/O. The command line uses it directly. The [web planner](site/plan) and the
+[report viewer](site/viewer) run it as WebAssembly (`crates/web`);
+`scripts/check-site.mjs` checks that they give the same answers.
+The demo reports on the website are made from the traces in `tests/fixtures`.
 
 ## License
 
