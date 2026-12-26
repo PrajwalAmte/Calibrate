@@ -99,17 +99,11 @@ mod tests {
     fn step(pid: u32, step: u64, end_s: f64, step_s: f64, checkpoint_s: Option<f64>) -> StepEvent {
         StepEvent {
             pid,
-            rank: None,
             step,
             t_end_ms: (end_s * 1000.0) as u64,
             step_s,
-            data_s: None,
             checkpoint_s,
-            compute_s: None,
-            optimizer_s: None,
-            tokens: None,
-            samples: None,
-            flops: None,
+            ..Default::default()
         }
     }
 

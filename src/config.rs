@@ -1,33 +1,7 @@
 //! Configuration file and process-wide settings.
 //!
 //! Precedence for every value: command-line flag > environment variable >
-//! config file > built-in default. The config file is TOML:
-//!
-//! ```toml
-//! [general]
-//! offline = false
-//! http_timeout_secs = 10
-//! specs_url = "https://raw.githubusercontent.com/PrajwalAmte/Calibrate/main/assets/fallback_specs.json"
-//!
-//! [watch]
-//! interval = 2.0
-//! cost_per_hour = 2.49
-//! target_mfu = 45.0
-//! metrics_source = "auto"
-//! prometheus_listen = "0.0.0.0:9400"
-//! otlp_endpoint = "http://otel-collector:4318"
-//! hook_dir = "/tmp"
-//!
-//! [plan]
-//! providers = ["runpod", "lambda", "vastai"]
-//! seq_len = 2048
-//! price_cache_ttl_secs = 900
-//!
-//! [credentials]
-//! hf_token = "hf_..."
-//! lambda_api_key = "..."
-//! runpod_api_key = "..."
-//! ```
+//! config file > built-in default. `docs/configuration.md` lists the keys.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -39,7 +13,7 @@ use serde::Deserialize;
 use crate::cli::MetricsSource;
 
 /// Default location of the canonical GPU spec database.
-pub const DEFAULT_SPECS_URL: &str =
+const DEFAULT_SPECS_URL: &str =
     "https://raw.githubusercontent.com/PrajwalAmte/Calibrate/main/assets/fallback_specs.json";
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -111,7 +85,7 @@ impl ConfigFile {
         Self::parse(&text).with_context(|| format!("parsing config file {}", path.display()))
     }
 
-    pub fn parse(text: &str) -> Result<Self> {
+    fn parse(text: &str) -> Result<Self> {
         Ok(toml::from_str(text)?)
     }
 }
@@ -133,46 +107,26 @@ pub struct Settings {
     pub file: ConfigFile,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            offline: false,
-            http_timeout: Duration::from_secs(10),
-            specs_url: DEFAULT_SPECS_URL.to_string(),
-            hf_token: None,
-            lambda_api_key: None,
-            runpod_api_key: None,
-            file: ConfigFile::default(),
-        }
-    }
-}
-
 impl Settings {
     /// Merge CLI flags, environment and the config file.
     pub fn resolve(file: ConfigFile, cli_offline: bool) -> Self {
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        let g = &file.general;
-        let c = &file.credentials;
-
-        let offline = cli_offline || g.offline.unwrap_or(false);
-        let http_timeout = Duration::from_secs(g.http_timeout_secs.unwrap_or(10).clamp(1, 300));
-        let specs_url = env("CALIBRATE_SPECS_URL")
-            .or_else(|| g.specs_url.clone())
-            .unwrap_or_else(|| DEFAULT_SPECS_URL.to_string());
-        let hf_token = env("HF_TOKEN")
-            .or_else(|| env("HUGGING_FACE_HUB_TOKEN"))
-            .or_else(|| c.hf_token.clone())
-            .or_else(read_hf_token_file);
-        let lambda_api_key = env("LAMBDA_API_KEY").or_else(|| c.lambda_api_key.clone());
-        let runpod_api_key = env("RUNPOD_API_KEY").or_else(|| c.runpod_api_key.clone());
-
+        let general = &file.general;
+        let keys = &file.credentials;
         Self {
-            offline,
-            http_timeout,
-            specs_url,
-            hf_token,
-            lambda_api_key,
-            runpod_api_key,
+            offline: cli_offline || general.offline.unwrap_or(false),
+            http_timeout: Duration::from_secs(
+                general.http_timeout_secs.unwrap_or(10).clamp(1, 300),
+            ),
+            specs_url: env("CALIBRATE_SPECS_URL")
+                .or_else(|| general.specs_url.clone())
+                .unwrap_or_else(|| DEFAULT_SPECS_URL.to_string()),
+            hf_token: env("HF_TOKEN")
+                .or_else(|| env("HUGGING_FACE_HUB_TOKEN"))
+                .or_else(|| keys.hf_token.clone())
+                .or_else(read_hf_token_file),
+            lambda_api_key: env("LAMBDA_API_KEY").or_else(|| keys.lambda_api_key.clone()),
+            runpod_api_key: env("RUNPOD_API_KEY").or_else(|| keys.runpod_api_key.clone()),
             file,
         }
     }
@@ -200,9 +154,10 @@ pub fn init(settings: Settings) {
     let _ = SETTINGS.set(settings);
 }
 
-/// Process-wide settings (defaults when `init` was never called, e.g. in tests).
+/// Process-wide settings (no config file when `init` was never called, i.e. in
+/// tests).
 pub fn get() -> &'static Settings {
-    SETTINGS.get_or_init(Settings::default)
+    SETTINGS.get_or_init(|| Settings::resolve(ConfigFile::default(), false))
 }
 
 #[cfg(test)]

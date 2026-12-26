@@ -1,3 +1,5 @@
+//! Apple GPU statistics from IOKit.
+
 use std::os::raw::{c_char, c_int, c_void};
 
 use tracing::warn;
@@ -5,16 +7,12 @@ use tracing::warn;
 use crate::collectors::GpuSample;
 use crate::error::CalibrateError;
 
-// IOKit / CoreFoundation type aliases
-
 type IOObject = u32;
 type KernReturn = c_int;
 
 const KERN_SUCCESS: KernReturn = 0;
 const CF_STRING_ENCODING_UTF8: u32 = 0x08000100;
 const CF_NUMBER_SINT64_TYPE: c_int = 4;
-
-// IOKit FFI
 
 #[link(name = "IOKit", kind = "framework")]
 extern "C" {
@@ -34,8 +32,6 @@ extern "C" {
     ) -> KernReturn;
 }
 
-// CoreFoundation FFI
-
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(cf: *const c_void);
@@ -47,8 +43,6 @@ extern "C" {
     ) -> *mut c_void;
     fn CFNumberGetValue(number: *const c_void, the_type: c_int, value_ptr: *mut c_void) -> bool;
 }
-
-// CF helpers
 
 /// Look up a value in a `CFDictionary` by a NUL-terminated UTF-8 key.
 ///
@@ -71,11 +65,7 @@ unsafe fn cf_dict_value(dict: *const c_void, key: &[u8]) -> Option<*const c_void
     }
     let value = CFDictionaryGetValue(dict, cf_key);
     CFRelease(cf_key);
-    if value.is_null() {
-        None
-    } else {
-        Some(value)
-    }
+    (!value.is_null()).then_some(value)
 }
 
 /// Extract an `i64` from a `CFDictionary` entry that holds a `CFNumber`.
@@ -91,14 +81,8 @@ unsafe fn cf_dict_i64(dict: *const c_void, key: &[u8]) -> Option<i64> {
         CF_NUMBER_SINT64_TYPE,
         &mut result as *mut i64 as *mut c_void,
     );
-    if ok {
-        Some(result)
-    } else {
-        None
-    }
+    ok.then_some(result)
 }
-
-// GPU snapshot
 
 struct GpuSnapshot {
     utilization_pct: Option<f32>,
@@ -185,7 +169,29 @@ unsafe fn extract_snapshot(props: *const c_void) -> Option<GpuSnapshot> {
     })
 }
 
-// System memory
+/// Apple chip brand (`machdep.cpu.brand_string`) + " GPU", e.g. "Apple M3 Max GPU".
+pub fn gpu_name() -> String {
+    let mut buf = [0u8; 256];
+    let mut len = buf.len();
+    let ret = unsafe {
+        libc::sysctlbyname(
+            c"machdep.cpu.brand_string".as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ret == 0 && len > 1 {
+        let s = std::str::from_utf8(&buf[..len - 1])
+            .unwrap_or("Apple")
+            .trim()
+            .to_string();
+        format!("{s} GPU")
+    } else {
+        "Apple GPU".to_string()
+    }
+}
 
 /// Total physical RAM in bytes via `sysctl hw.memsize` (0 on failure).
 fn total_memory_bytes() -> u64 {
@@ -230,17 +236,12 @@ pub struct AppleBackend {
 }
 
 impl AppleBackend {
-    pub fn new(name: String) -> Result<Self, CalibrateError> {
+    pub fn new() -> Result<Self, CalibrateError> {
         query_gpu_stats()?;
         Ok(Self {
-            name,
+            name: gpu_name(),
             budget_mib: gpu_budget_bytes() / (1024 * 1024),
         })
-    }
-
-    /// Verify IOKit is reachable.
-    pub fn probe() -> Result<(), CalibrateError> {
-        query_gpu_stats().map(|_| ())
     }
 
     pub fn sample(&mut self) -> Vec<GpuSample> {
@@ -274,17 +275,6 @@ impl AppleBackend {
     }
 }
 
-/// Total system-wide GPU memory in use (MiB) across all IOAccelerator devices.
-///
-/// Used by `bench::memory` on macOS as the closest equivalent to NVML's
-/// per-device VRAM usage.
-pub fn gpu_memory_used_mib() -> anyhow::Result<f64> {
-    let snapshots =
-        query_gpu_stats().map_err(|e| anyhow::anyhow!("IOKit GPU memory query failed: {e}"))?;
-    let total_bytes: u64 = snapshots.iter().filter_map(|s| s.memory_used_bytes).sum();
-    Ok(total_bytes as f64 / (1024.0 * 1024.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,7 +294,7 @@ mod tests {
 
     #[test]
     fn backend_reports_na_instead_of_zero() {
-        let mut b = AppleBackend::new("Apple GPU".into()).unwrap();
+        let mut b = AppleBackend::new().unwrap();
         let s = b.sample();
         assert!(!s.is_empty());
         let raw = query_gpu_stats().unwrap();

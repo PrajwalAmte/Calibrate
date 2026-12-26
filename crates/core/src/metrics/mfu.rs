@@ -297,7 +297,7 @@ mod tests {
     }
 
     fn window_of(samples: Vec<Vec<GpuSample>>) -> TickWindow {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         for (i, gpus) in samples.into_iter().enumerate() {
             w.push(tick(i as u64 * 1000, gpus, Some(50.0)));
         }
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn instrumented_beats_hardware_counters() {
         let name = "NVIDIA H100 80GB HBM3";
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         for i in 0..10u64 {
             let mut t = tick(i * 1000, vec![named(0, name, 99.0, 1830)], Some(80.0));
             t.steps.push(StepEvent {
@@ -363,13 +363,12 @@ mod tests {
                 t_end_ms: i * 1000,
                 step_s: 1.0,
                 data_s: Some(0.1),
-                checkpoint_s: None,
                 compute_s: Some(0.8),
                 optimizer_s: Some(0.1),
                 tokens: Some(1000),
-                samples: None,
                 // 400 TFLOP per 1 s step on a 989 TFLOPS GPU → 40.4 %.
                 flops: Some(400e12),
+                ..Default::default()
             });
             w.push(t);
         }
@@ -387,22 +386,17 @@ mod tests {
         // Regression: a mixture-of-experts model declared as dense claimed 2×
         // the GPU's peak and was shown as a measured 100 %.
         let name = "NVIDIA H100 80GB HBM3";
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         for i in 0..20u64 {
             let mut t = tick(i * 1000, vec![named(0, name, 90.0, 1830)], Some(80.0));
             t.steps.push(StepEvent {
                 pid: 1,
-                rank: None,
                 step: i,
                 t_end_ms: i * 1000,
                 step_s: 1.0,
-                data_s: None,
-                checkpoint_s: None,
-                compute_s: None,
-                optimizer_s: None,
                 tokens: Some(1000),
-                samples: None,
                 flops: Some(2.0 * 989e12),
+                ..Default::default()
             });
             w.push(t);
         }

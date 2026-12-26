@@ -1,13 +1,11 @@
 # calibrate-hook
 
-Instrumentation for [calibrate](https://github.com/PrajwalAmte/Calibrate). Add
-three lines to a training loop and `calibrate watch` reports **measured** MFU,
-step times and an exact data-wait / compute / optimizer breakdown, instead of
-hardware-counter estimates.
+The training hook of [calibrate](https://github.com/PrajwalAmte/Calibrate): with
+three lines in a training loop, `calibrate watch` reports **measured** MFU, step
+times and data wait instead of estimates.
 
-To measure a script without editing it, use `calibrate run -- python train.py`:
-the binary carries this package and instruments PyTorch itself. Install it only
-to add the calls below:
+You do not need it for `calibrate run -- python train.py`, which instruments PyTorch
+by itself. Install it to add the calls below:
 
 ```bash
 pip install ./python        # from a calibrate checkout
@@ -40,5 +38,5 @@ from calibrate_hook.integrations import lightning_callback
 trainer = L.Trainer(callbacks=[lightning_callback(tokens_fn=lambda b: int(b["attention_mask"].sum()))])
 ```
 
-See `docs/hook.md` in the calibrate repository for the protocol, the `sync`
-modes and multi-rank behaviour.
+The [full guide](https://github.com/PrajwalAmte/Calibrate/blob/main/docs/hook.md)
+covers checkpoints, synchronisation, jobs with several processes and the protocol.

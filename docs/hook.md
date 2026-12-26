@@ -1,14 +1,13 @@
 # The calibrate training hook
 
 `calibrate_hook` (in `python/`) turns estimates into measurements: real step
-times, an exact data-wait / compute / optimizer split, and MFU from declared
-FLOPs. It has no dependencies and cannot break training — every error inside
-it is swallowed.
+times, the time spent waiting for data, and MFU from declared FLOPs. It has no
+dependencies, and an error inside it never reaches your training.
 
-**You may not need to write any code.** `calibrate run -- python train.py`
-loads this hook and instruments PyTorch for you; see
-[Automatic instrumentation](#automatic-instrumentation). Add the hook yourself
-when you want to declare tokens or FLOPs precisely.
+**You may not need it.** `calibrate run -- python train.py` loads this hook and
+instruments PyTorch for you, see
+[automatic instrumentation](#automatic-instrumentation). Add it yourself to declare
+tokens or FLOPs precisely, or to measure a job that calibrate did not start.
 
 ```bash
 pip install ./python
@@ -32,18 +31,21 @@ for batch in loader:                                     # time here = data wait
 
 ### Count real tokens, not padding
 
-MFU is only as meaningful as the FLOPs you declare. Pass `tokens=` as the
-**non-padding** tokens of the batch (`attention_mask.sum()`), not
-`input_ids.numel()`. Padding is computed by the GPU, so declaring it raises
-MFU without any gain in useful work. In a real run, padding every example to a
-fixed length raised reported MFU by about 60% while samples per second stayed
-flat. Also pass `samples=`: samples/s, shown in the TUI, is the figure to
-compare across configurations because padding cannot inflate it.
+MFU means what the declared FLOPs mean. Pass `tokens=` as the **non-padding**
+tokens of the batch (`attention_mask.sum()`), not `input_ids.numel()`: the GPU
+computes padding too, so declaring it raises MFU without any useful work. In a real
+run, padding every example to a fixed length raised MFU by about 60% while samples
+per second stayed flat.
 
-`start(model=...)` derives FLOPs per token as `6N + 12·L·H·S` (PaLM appendix B;
-`4N` for `mode="lora"`), using the model's parameter count and — for Hugging
-Face models — `config.num_hidden_layers`/`hidden_size`. Pass
-`flops_per_token=` (or `flops=` per step) to override.
+Also pass `samples=`. Samples per second is the figure to compare between
+configurations, because padding cannot inflate it.
+
+### How FLOPs are derived
+
+`start(model=...)` uses `6N + 12·L·H·S` FLOPs per token (PaLM appendix B; `4N` for
+`mode="lora"`): the parameter count `N` and, for Hugging Face models, the layers
+`L` and width `H` from the config with your `seq_len` as `S`. Pass
+`flops_per_token=`, or `flops=` per step, to declare them yourself.
 
 `N` leaves out embedding tables, because looking up a row costs no FLOPs. A
 table that is also the output layer (tied weights) is counted once. Tying is
@@ -88,8 +90,8 @@ L.Trainer(callbacks=[lightning_callback(tokens_fn=lambda b: int(b["attention_mas
 ```
 
 Evaluation and checkpointing are not counted as data wait. With gradient
-accumulation the HF callback reports optimizer steps, so data
-loading between micro-batches is counted as compute.
+accumulation, one step is one optimizer step, so data loading between micro-batches
+counts as compute.
 
 ## Automatic instrumentation
 
@@ -102,18 +104,17 @@ loading between micro-batches is counted as compute.
 | Step begins | first gradient-enabled forward of the model since the previous step |
 | Model | outermost module owning at least half of the optimized parameters |
 | Tokens | non-zero positions of `attention_mask` when it matches the input ids, else all positions |
-| FLOPs | as `start(model=...)` below, with the observed sequence length; `4N` when under half the parameters are trainable |
+| FLOPs | [as `start(model=...)`](#how-flops-are-derived), with the observed sequence length; `4N` when under half the parameters are trainable |
 | No FLOPs | model not on a GPU, mixture-of-experts, or no attention layers and no transformer config |
 
-Gradient accumulation counts as one step. Forwards under `torch.no_grad()`
-(evaluation, generation) are ignored, and the time around them is not counted
-as data wait. Neither is time in `torch.save` or safetensors' `save_file`
-between steps, which is reported as checkpointing. Both appear as time
-[outside training steps](metrics.md#wall-clock-time). Nothing is attached to your model object, so saved checkpoints
-do not depend on calibrate. `--sync phases` adds the compute/optimizer split.
+Gradient accumulation counts as one step. Evaluation and generation (forwards under
+`torch.no_grad()`) and checkpointing (`torch.save`, safetensors' `save_file`) between
+steps are not data wait: they appear as time
+[outside training steps](metrics.md#wall-clock-time). `--sync phases` times the
+optimizer separately. Nothing is attached to your model, so saved checkpoints do not
+depend on calibrate.
 
-Check the first lines it prints: they name the model it found and how tokens
-are counted. Limits:
+The first lines it prints name the model it found and how it counts tokens. Limits:
 
 * Labels masked with `-100` but not in `attention_mask` count as real tokens.
 * When only rank 0 saves a checkpoint, the other ranks' wait for it is not
@@ -172,8 +173,8 @@ Newline-delimited JSON over a Unix stream socket, server → client only.
 | `compute_s`, `optimizer_s` | phase times (only with `sync="phases"`) |
 | `flops` | model FLOPs performed in this step |
 
-Readers ignore unknown fields and message types; a message with a `v` newer
-than the reader supports is ignored. Anything that speaks this protocol works with calibrate. It has been used
-from a Rust trainer (Burn on Metal) with no changes to calibrate. Send
-`"framework"` in the hello message: calibrate uses it to avoid suggesting
-PyTorch-specific settings to other frameworks.
+Readers ignore unknown fields and message types, and messages with a newer `v`.
+
+Any program that speaks this protocol works with calibrate; a Rust trainer (Burn on
+Metal) does. Send `"framework"` in the hello message, so that calibrate does not
+suggest PyTorch settings to it.

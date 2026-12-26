@@ -32,6 +32,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from typing import Any, Dict, List, Optional
 
 import calibrate_hook
@@ -329,7 +330,7 @@ class Instrument:
 
     def _on_optimizer_pre(self, optimizer, args, kwargs) -> None:
         try:
-            if calibrate_hook._manual_in_use() or self._opt_begin is not None:
+            if calibrate_hook._MANUAL or self._opt_begin is not None:
                 return
             if self.sync == "phases" and self._begin is not None:
                 calibrate_hook._synchronize()
@@ -346,7 +347,7 @@ class Instrument:
             pass
 
     def _finish_step(self, optimizer) -> None:
-        if calibrate_hook._manual_in_use():
+        if calibrate_hook._MANUAL:
             # The training code has its own hook; stand down for good.
             self._discovering = False
             self.model_ref = None
@@ -407,8 +408,6 @@ class Instrument:
                 best, best_covered = entry, covered
 
         if best is not None and total and best_covered >= _MIN_COVERAGE * total:
-            import weakref  # noqa: PLC0415
-
             module, batch, self._names = best
             self.model_ref = weakref.ref(module)
             self.info = ModelInfo(self.torch, module)
@@ -431,8 +430,10 @@ class Instrument:
             self._candidates = {}
             _say("could not identify the model: measuring step times only")
         else:
-            for entry in self._candidates.values():
-                entry[1].__init__()
+            self._candidates = {
+                key: (module, _Batch(), names)
+                for key, (module, _, names) in self._candidates.items()
+            }
         return None
 
 

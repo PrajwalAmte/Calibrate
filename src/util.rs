@@ -1,6 +1,7 @@
 //! Small shared helpers.
 
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -106,43 +107,14 @@ pub fn hostname() -> String {
     }
 }
 
-#[cfg(test)]
-mod throttle_tests {
-    use super::*;
-
-    #[test]
-    fn fires_at_most_once_per_period_without_sleeping() {
-        let t0 = Instant::now();
-        let s = Duration::from_secs;
-        let mut t = Throttle::new(s(60));
-        assert!(t.try_fire(t0), "a new throttle is ready at once");
-        assert!(!t.try_fire(t0 + s(59)));
-        assert!(t.try_fire(t0 + s(60)), "exactly one period later");
-        assert!(!t.ready(t0 + s(119)));
-        assert!(t.ready(t0 + s(120)));
-    }
-
-    #[test]
-    fn started_throttle_waits_one_period_and_tolerates_clock_skew() {
-        let t0 = Instant::now() + Duration::from_secs(10);
-        let mut t = Throttle::started_at(Duration::from_secs(5), t0);
-        assert!(!t.ready(t0));
-        // An instant before the last firing must not panic or fire.
-        assert!(!t.try_fire(t0 - Duration::from_secs(1)));
-        assert!(t.try_fire(t0 + Duration::from_secs(5)));
-    }
-
-    #[test]
-    fn fire_resets_the_period() {
-        let t0 = Instant::now();
-        let mut t = Throttle::new(Duration::from_secs(5));
-        t.fire(t0 + Duration::from_secs(3));
-        assert!(!t.ready(t0 + Duration::from_secs(7)));
-        assert!(t.ready(t0 + Duration::from_secs(8)));
-    }
+/// Where `program` is on `PATH`.
+pub fn which(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(program))
+        .find(|path| path.is_file())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -175,5 +147,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.stdout.len(), 2_000_000);
+    }
+
+    #[test]
+    fn which_finds_sh() {
+        assert!(which("sh").is_some());
+        assert!(which("definitely-not-a-real-binary-xyz").is_none());
+    }
+
+    #[test]
+    fn fires_at_most_once_per_period_without_sleeping() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut t = Throttle::new(s(60));
+        assert!(t.try_fire(t0), "a new throttle is ready at once");
+        assert!(!t.try_fire(t0 + s(59)));
+        assert!(t.try_fire(t0 + s(60)), "exactly one period later");
+        assert!(!t.ready(t0 + s(119)));
+        assert!(t.ready(t0 + s(120)));
+    }
+
+    #[test]
+    fn started_throttle_waits_one_period_and_tolerates_clock_skew() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let mut t = Throttle::started_at(Duration::from_secs(5), t0);
+        assert!(!t.ready(t0));
+        // An instant before the last firing must not panic or fire.
+        assert!(!t.try_fire(t0 - Duration::from_secs(1)));
+        assert!(t.try_fire(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn fire_resets_the_period() {
+        let t0 = Instant::now();
+        let mut t = Throttle::new(Duration::from_secs(5));
+        t.fire(t0 + Duration::from_secs(3));
+        assert!(!t.ready(t0 + Duration::from_secs(7)));
+        assert!(t.ready(t0 + Duration::from_secs(8)));
     }
 }

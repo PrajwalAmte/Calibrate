@@ -14,11 +14,6 @@ use crate::collectors::gpm::Gpm;
 use crate::collectors::{GpuSample, Throttle};
 use crate::error::CalibrateError;
 
-/// Initialise NVML with an actionable error.
-pub fn init() -> Result<Nvml, CalibrateError> {
-    Nvml::init().map_err(|e| CalibrateError::NvmlInit(e.to_string()))
-}
-
 /// Which profiling source is in effect (reported in snapshots).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveSource {
@@ -49,22 +44,10 @@ pub struct NvmlBackend {
 
 impl NvmlBackend {
     pub fn new(requested: MetricsSource, interval: Duration) -> Result<Self, CalibrateError> {
-        let nvml = init()?;
+        let nvml = Nvml::init().map_err(|e| CalibrateError::NvmlInit(e.to_string()))?;
         let count = nvml
             .device_count()
             .map_err(|e| CalibrateError::NvmlQuery(e.to_string()))?;
-
-        let gpm_support = |gpm: &Gpm| -> (usize, usize) {
-            let mut ok = 0;
-            for i in 0..count {
-                if let Ok(d) = nvml.device_by_index(i) {
-                    if gpm.is_supported(&d) {
-                        ok += 1;
-                    }
-                }
-            }
-            (ok, count as usize)
-        };
 
         let (gpm, dcgm, source) = match requested {
             MetricsSource::Nvml => (None, None, ActiveSource::Nvml),
@@ -75,20 +58,20 @@ impl NvmlBackend {
                             .into(),
                     )
                 })?;
-                let (ok, total) = gpm_support(&gpm);
-                if ok == 0 {
+                let supported = gpm.supported_devices(&nvml);
+                if supported == 0 {
                     return Err(CalibrateError::ProfilingUnavailable(
                         "no GPU on this system supports NVML GPM (Hopper or newer required); \
                          try --metrics-source dcgm"
                             .into(),
                     ));
                 }
-                let src = if ok == total {
+                let source = if supported == count {
                     ActiveSource::Gpm
                 } else {
                     ActiveSource::Mixed
                 };
-                (Some(gpm), None, src)
+                (Some(gpm), None, source)
             }
             MetricsSource::Dcgm => {
                 if !DcgmReader::available() {
@@ -98,25 +81,26 @@ impl NvmlBackend {
                             .into(),
                     ));
                 }
-                let r = DcgmReader::start(&[], interval)
+                let r = DcgmReader::start(interval)
                     .map_err(|e| CalibrateError::ProfilingUnavailable(e.to_string()))?;
                 (None, Some(r), ActiveSource::Dcgm)
             }
             MetricsSource::Auto => {
                 let gpm = Gpm::load();
-                let (ok, total) = gpm.as_ref().map(gpm_support).unwrap_or((0, count as usize));
-                if total > 0 && ok == total {
+                let supported = gpm.as_ref().map_or(0, |g| g.supported_devices(&nvml));
+                let start_dcgm = || {
+                    DcgmReader::start(interval)
+                        .map_err(|e| warn!("dcgmi dmon failed to start: {e}"))
+                        .ok()
+                };
+                if supported > 0 && supported == count {
                     (gpm, None, ActiveSource::Gpm)
-                } else if DcgmReader::available() {
-                    match DcgmReader::start(&[], interval) {
-                        Ok(r) => (None, Some(r), ActiveSource::Dcgm),
-                        Err(e) => {
-                            warn!("dcgmi dmon failed to start: {e}");
-                            mixed_or_nvml(gpm, ok)
-                        }
-                    }
+                } else if let Some(r) = DcgmReader::available().then(start_dcgm).flatten() {
+                    (None, Some(r), ActiveSource::Dcgm)
+                } else if supported > 0 {
+                    (gpm, None, ActiveSource::Mixed)
                 } else {
-                    mixed_or_nvml(gpm, ok)
+                    (None, None, ActiveSource::Nvml)
                 }
             }
         };
@@ -236,16 +220,5 @@ impl NvmlBackend {
         }
         debug!(n = out.len(), "NVML sampled");
         out
-    }
-}
-
-fn mixed_or_nvml(
-    gpm: Option<Gpm>,
-    supported: usize,
-) -> (Option<Gpm>, Option<DcgmReader>, ActiveSource) {
-    if supported > 0 {
-        (gpm, None, ActiveSource::Mixed)
-    } else {
-        (None, None, ActiveSource::Nvml)
     }
 }

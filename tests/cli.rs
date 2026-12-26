@@ -67,7 +67,7 @@ fn replay(env: &Env, name: &str) -> (Vec<Value>, Value) {
     (lines, last)
 }
 
-//  Global CLI
+// Arguments
 
 #[test]
 fn help_and_version() {
@@ -136,7 +136,7 @@ fn terminal_output_requires_a_tty() {
         .stderr(predicate::str::contains("interactive terminal"));
 }
 
-//  Replay of recorded traces through the full analysis
+// calibrate watch --replay
 
 #[test]
 fn replay_healthy_h100() {
@@ -280,7 +280,7 @@ fn invalid_trace_is_rejected() {
         .stderr(predicate::str::contains("invalid tick"));
 }
 
-//  Config file
+// Config file
 
 #[test]
 fn config_file_is_applied_and_validated() {
@@ -334,7 +334,7 @@ fn config_file_is_applied_and_validated() {
         .stderr(predicate::str::contains("config file not found"));
 }
 
-//  plan
+// calibrate plan
 
 fn prices_file(dir: &Path) -> PathBuf {
     let p = dir.join("prices.json");
@@ -449,7 +449,7 @@ fn plan_terminal_output_is_readable() {
         );
 }
 
-//  bench / probe / diagnose
+// calibrate bench, probe and diagnose
 
 #[test]
 fn bench_error_paths() {
@@ -468,6 +468,14 @@ fn bench_error_paths() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("unknown runtime"));
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, b"x").unwrap();
+    env.cmd()
+        .args(["bench", "--model"])
+        .arg(&notes)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown model format"));
 }
 
 #[test]
@@ -485,9 +493,8 @@ fn diagnose_runs_and_reports_sections() {
     assert!(text.contains("Result:"));
 }
 
-//  Live collection against a real child process
+// calibrate watch on a live process
 
-#[cfg(unix)]
 #[test]
 fn live_watch_of_a_process_tree_emits_versioned_json() {
     let env = Env::new();
@@ -521,7 +528,6 @@ fn live_watch_of_a_process_tree_emits_versioned_json() {
     assert_eq!(lines.last().unwrap()["event"], "session_end");
 }
 
-#[cfg(unix)]
 #[test]
 fn watch_stops_when_the_target_exits() {
     let env = Env::new();
@@ -582,9 +588,8 @@ fn real_gpu_traces_replay_cleanly() {
     }
 }
 
-// ── calibrate run ────────────────────────────────────────────────────────────
+// calibrate run
 
-#[cfg(unix)]
 #[test]
 fn run_passes_through_output_and_exit_code() {
     let env = Env::new();
@@ -597,7 +602,6 @@ fn run_passes_through_output_and_exit_code() {
         .stderr(predicate::str::contains("started PID"));
 }
 
-#[cfg(unix)]
 #[test]
 fn run_gives_the_job_the_hook_and_keeps_its_python_path() {
     let env = Env::new();
@@ -630,7 +634,6 @@ fn run_gives_the_job_the_hook_and_keeps_its_python_path() {
         .stdout("[]\n");
 }
 
-#[cfg(unix)]
 #[test]
 fn run_records_the_session() {
     let env = Env::new();
@@ -663,7 +666,7 @@ fn both_crates_have_the_same_version() {
     assert_eq!(calibrate_core::VERSION, env!("CARGO_PKG_VERSION"));
 }
 
-// ── calibrate report / compare ───────────────────────────────────────────────
+// calibrate report and compare
 
 #[test]
 fn report_writes_a_self_contained_page() {
@@ -827,7 +830,6 @@ fn compare_does_not_pass_a_gate_it_cannot_measure() {
         .stderr(predicate::str::contains("needs throughput"));
 }
 
-#[cfg(unix)]
 #[test]
 fn run_can_write_a_report() {
     let env = Env::new();
@@ -845,7 +847,6 @@ fn run_can_write_a_report() {
 }
 
 /// The GitHub Action's script, run against this build.
-#[cfg(unix)]
 #[test]
 fn action_script_records_compares_and_fails_on_regression() {
     let env = Env::new();

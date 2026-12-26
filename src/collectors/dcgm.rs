@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use crate::collectors::{ProfMetrics, ProfSource};
 
 /// DCGM field IDs, in the column order we request them.
-pub const FIELD_SM_ACTIVE: u32 = 1002;
-pub const FIELD_SM_OCCUPANCY: u32 = 1003;
-pub const FIELD_TENSOR_ACTIVE: u32 = 1004;
-pub const FIELD_DRAM_ACTIVE: u32 = 1005;
+const FIELD_SM_ACTIVE: u32 = 1002;
+const FIELD_SM_OCCUPANCY: u32 = 1003;
+const FIELD_TENSOR_ACTIVE: u32 = 1004;
+const FIELD_DRAM_ACTIVE: u32 = 1005;
 
 type Latest = Arc<Mutex<HashMap<u32, (Instant, ProfMetrics)>>>;
 
@@ -38,24 +38,18 @@ impl DcgmReader {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     }
 
-    /// Start streaming for `gpus` (all GPUs when empty) every `interval`.
-    pub fn start(gpus: &[u32], interval: Duration) -> std::io::Result<Self> {
+    /// Start streaming the values of every GPU, once per `interval`.
+    pub fn start(interval: Duration) -> std::io::Result<Self> {
         let ms = interval.as_millis().clamp(100, 3_600_000).to_string();
-        let mut cmd = Command::new("dcgmi");
-        cmd.args(["dmon", "-e"])
+        let mut child = Command::new("dcgmi")
+            .args(["dmon", "-e"])
             .arg(format!(
                 "{FIELD_SM_ACTIVE},{FIELD_SM_OCCUPANCY},{FIELD_TENSOR_ACTIVE},{FIELD_DRAM_ACTIVE}"
             ))
-            .args(["-d", &ms]);
-        if !gpus.is_empty() {
-            let list: Vec<String> = gpus.iter().map(|g| g.to_string()).collect();
-            cmd.args(["-i", &list.join(",")]);
-        }
-        let mut child = cmd
+            .args(["-d", &ms])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
@@ -106,7 +100,7 @@ impl Drop for DcgmReader {
 /// Parse one data line of `dcgmi dmon -e 1002,1003,1004,1005`, e.g.
 /// `GPU 0     0.512    0.250    0.311    0.120`. Values are ratios (0–1)
 /// and may be `N/A`. Header and comment lines return `None`.
-pub fn parse_dmon_line(line: &str) -> Option<(u32, ProfMetrics)> {
+fn parse_dmon_line(line: &str) -> Option<(u32, ProfMetrics)> {
     let mut parts = line.split_whitespace();
     if parts.next()? != "GPU" {
         return None;

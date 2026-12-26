@@ -62,11 +62,14 @@ class _Client:
 
 
 def socket_path(pid: Optional[int] = None, hook_dir: Optional[str] = None) -> str:
+    """Where the hook of process ``pid`` (default: this one) listens."""
     d = hook_dir or os.environ.get("CALIBRATE_HOOK_DIR") or "/tmp"
     return os.path.join(d, f"calibrate-hook-{pid or os.getpid()}.sock")
 
 
 class HookServer:
+    """Publishes messages to every connected watcher, starting with ``hello``."""
+
     def __init__(self, hello: Dict[str, Any], hook_dir: Optional[str] = None) -> None:
         self._hello = (json.dumps(hello) + "\n").encode()
         self._backlog: Deque[bytes] = collections.deque(maxlen=_BACKLOG)
@@ -98,8 +101,7 @@ class HookServer:
             self._sock = s
             self.path = path
             atexit.register(self.close)
-            t = threading.Thread(target=self._accept_loop, name="calibrate-hook", daemon=True)
-            t.start()
+            threading.Thread(target=self._accept_loop, name="calibrate-hook", daemon=True).start()
         except Exception:
             self._sock = None
             self.path = None
@@ -135,11 +137,6 @@ class HookServer:
         with self._lock:
             self._backlog.append(line)
             self._clients = [c for c in self._clients if c.send(line)]
-
-    @property
-    def client_count(self) -> int:
-        with self._lock:
-            return len(self._clients)
 
     def close(self) -> None:
         # Forked children inherit atexit handlers; only the creator cleans up.

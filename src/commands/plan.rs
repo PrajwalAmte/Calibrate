@@ -1,11 +1,11 @@
+//! `calibrate plan`.
+
 use anyhow::{Context, Result};
 
 use crate::cli::{PlanArgs, PlanOutputFormat};
 use crate::gpu_specs::SpecDb;
 use crate::output;
-use crate::plan::providers;
-use crate::plan::vram::estimator as vram;
-use crate::plan::{build_report, PlanParams, TrainingSetup};
+use crate::plan::{build_report, providers, resolver, vram, PlanParams, TrainingSetup};
 
 pub async fn run(args: PlanArgs) -> Result<()> {
     let settings = crate::config::get();
@@ -24,7 +24,7 @@ pub async fn run(args: PlanArgs) -> Result<()> {
     vram::validate(&setup)?;
 
     eprintln!("Resolving model '{}'...", args.model);
-    let spec = crate::plan::model::resolver::resolve(&args.model, args.params_b)
+    let spec = resolver::resolve(&args.model, args.params_b)
         .await
         .with_context(|| format!("could not resolve model '{}'", args.model))?;
 
@@ -70,8 +70,8 @@ pub async fn run(args: PlanArgs) -> Result<()> {
     );
 
     match args.output {
-        PlanOutputFormat::Terminal => output::plan_terminal::render(&report, args.budget),
-        PlanOutputFormat::Json => output::plan_json::render(&report)?,
+        PlanOutputFormat::Terminal => print!("{}", output::plan::terminal(&report)),
+        PlanOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
     }
     Ok(())
 }

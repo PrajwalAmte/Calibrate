@@ -20,7 +20,7 @@ use crate::plan::{FinetuneMethod, OptimizerLib, QuantLevel};
 use crate::plan::{TrainingSetup, VramBreakdown};
 
 const GIB: f64 = 1_073_741_824.0;
-pub const LORA_RANK: f64 = 16.0;
+const LORA_RANK: f64 = 16.0;
 const CUDA_CONTEXT_GIB: f64 = 0.75;
 const FRAGMENTATION: f64 = 0.05;
 
@@ -39,7 +39,7 @@ pub fn validate(setup: &TrainingSetup) -> Result<()> {
 }
 
 /// Effective weight quantisation (QLoRA implies 4-bit).
-pub fn effective_quant(setup: &TrainingSetup) -> QuantLevel {
+fn effective_quant(setup: &TrainingSetup) -> QuantLevel {
     if setup.method == FinetuneMethod::Qlora {
         QuantLevel::FourBit
     } else {
@@ -48,7 +48,7 @@ pub fn effective_quant(setup: &TrainingSetup) -> QuantLevel {
 }
 
 /// LoRA adapter parameters for rank `LORA_RANK` on q,k,v,o and the MLP projections.
-pub fn lora_params(spec: &ModelSpec) -> f64 {
+fn lora_params(spec: &ModelSpec) -> f64 {
     let h = spec.hidden_size as f64;
     let q = spec.num_heads as f64 * spec.head_dim as f64;
     let kv = spec.num_kv_heads as f64 * spec.head_dim as f64;
@@ -79,12 +79,7 @@ impl GpuRuntime {
     }
 }
 
-#[cfg(test)]
-pub fn estimate(spec: &ModelSpec, setup: &TrainingSetup, gpu_count: u32) -> VramBreakdown {
-    estimate_for(spec, setup, gpu_count, GpuRuntime::Cuda)
-}
-
-pub fn estimate_for(
+pub fn estimate(
     spec: &ModelSpec,
     setup: &TrainingSetup,
     gpu_count: u32,
@@ -215,10 +210,13 @@ mod tests {
         }
     }
 
+    fn estimate(setup: &TrainingSetup, gpu_count: u32) -> VramBreakdown {
+        super::estimate(&llama8b(), setup, gpu_count, GpuRuntime::Cuda)
+    }
+
     #[test]
     fn full_finetune_follows_16_bytes_per_param() {
         let v = estimate(
-            &llama8b(),
             &setup(FinetuneMethod::Full, OptimizerLib::None, QuantLevel::None),
             1,
         );
@@ -234,7 +232,6 @@ mod tests {
     #[test]
     fn lora_8b_fits_24gb_and_qlora_fits_less() {
         let lora = estimate(
-            &llama8b(),
             &setup(FinetuneMethod::Lora, OptimizerLib::None, QuantLevel::None),
             1,
         );
@@ -244,7 +241,6 @@ mod tests {
             lora.total_gib
         );
         let q = estimate(
-            &llama8b(),
             &setup(FinetuneMethod::Qlora, OptimizerLib::None, QuantLevel::None),
             1,
         );
@@ -255,7 +251,6 @@ mod tests {
     #[test]
     fn logits_matter_for_large_vocab() {
         let v = estimate(
-            &llama8b(),
             &setup(FinetuneMethod::Lora, OptimizerLib::None, QuantLevel::None),
             1,
         );
@@ -266,7 +261,6 @@ mod tests {
     #[test]
     fn deepspeed_shards_across_gpus() {
         let plain = estimate(
-            &llama8b(),
             &setup(FinetuneMethod::Full, OptimizerLib::None, QuantLevel::None),
             8,
         );
@@ -275,8 +269,8 @@ mod tests {
             OptimizerLib::DeepSpeed,
             QuantLevel::None,
         );
-        let one = estimate(&llama8b(), &s, 1);
-        let eight = estimate(&llama8b(), &s, 8);
+        let one = estimate(&s, 1);
+        let eight = estimate(&s, 8);
         assert!(
             eight.total_gib < plain.total_gib / 5.0,
             "replicated DDP does not shard"
@@ -292,12 +286,10 @@ mod tests {
     #[test]
     fn unsloth_reduces_activation_memory() {
         let base = estimate(
-            &llama8b(),
             &setup(FinetuneMethod::Lora, OptimizerLib::None, QuantLevel::None),
             1,
         );
         let un = estimate(
-            &llama8b(),
             &setup(
                 FinetuneMethod::Lora,
                 OptimizerLib::Unsloth,
@@ -319,8 +311,8 @@ mod tests {
         assert_eq!(GpuRuntime::for_gpu("H100 SXM"), GpuRuntime::Cuda);
         assert_eq!(GpuRuntime::for_gpu("MI300X"), GpuRuntime::Cuda);
         let s = setup(FinetuneMethod::Lora, OptimizerLib::None, QuantLevel::None);
-        let nvidia = estimate_for(&llama8b(), &s, 1, GpuRuntime::Cuda);
-        let apple = estimate_for(&llama8b(), &s, 1, GpuRuntime::AppleMetal);
+        let nvidia = estimate(&s, 1);
+        let apple = super::estimate(&llama8b(), &s, 1, GpuRuntime::AppleMetal);
         assert!((nvidia.overhead_gib - apple.overhead_gib - 0.75).abs() < 1e-9);
     }
 

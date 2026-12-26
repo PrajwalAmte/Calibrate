@@ -8,7 +8,7 @@ use crate::cli::{CompareArgs, CompareOutput, ReportArgs};
 use crate::report::{self, compare, html, TraceOptions};
 
 /// `compare` exits with this when the current run is slower than allowed.
-pub const EXIT_REGRESSION: i32 = 3;
+const EXIT_REGRESSION: i32 = 3;
 
 /// Summarise `input` and write it to `output` as a self-contained page.
 pub fn write_html(input: &Path, output: &Path, title: &str, options: TraceOptions) -> Result<()> {

@@ -1,3 +1,6 @@
+//! `calibrate probe`: print raw ticks as JSON, to check the collectors on a new
+//! machine.
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,21 +12,19 @@ use crate::collectors::hook;
 use crate::collectors::runner::{self, RunnerConfig, Target};
 use crate::process::attach;
 
-/// Entry point for `calibrate probe`: stream raw ticks as JSON so the
-/// collector pipeline can be verified on a new machine.
 pub async fn run(args: ProbeArgs) -> Result<()> {
-    let target = match (args.pid, args.gpus.clone()) {
+    let target = match (args.pid, args.gpus) {
         (Some(pid), _) => {
-            let info = attach::attach(pid).context("Failed to attach to process")?;
-            for w in &info.warnings {
+            for w in attach::attach(pid).context("Failed to attach to process")? {
                 eprintln!("[calibrate] {w}");
             }
             Target::Process {
                 root: pid,
                 include_children: true,
+                visible_gpu_fallback: false,
             }
         }
-        (None, Some(sel)) => Target::Devices(sel),
+        (None, Some(gpus)) => Target::Devices(gpus),
         (None, None) => unreachable!("clap requires --pid or --gpus"),
     };
 
@@ -34,7 +35,6 @@ pub async fn run(args: ProbeArgs) -> Result<()> {
             interval: Duration::from_secs_f64(args.interval),
             metrics_source: args.metrics_source,
             hook_dir: hook::default_dir(),
-            visible_gpu_fallback: false,
         },
         stop.clone(),
     )?;

@@ -127,7 +127,7 @@ impl GpuSample {
 }
 
 /// One training step reported by the Python hook (`calibrate_hook`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StepEvent {
     pub pid: u32,
     #[serde(default)]

@@ -145,22 +145,16 @@ mod tests {
     fn ev(pid: u32, step: u64, step_s: f64, tokens: Option<u64>) -> StepEvent {
         StepEvent {
             pid,
-            rank: None,
             step,
             t_end_ms: 0,
             step_s,
-            data_s: None,
-            checkpoint_s: None,
-            compute_s: None,
-            optimizer_s: None,
             tokens,
-            samples: None,
-            flops: None,
+            ..Default::default()
         }
     }
 
     fn stats(durations: impl Iterator<Item = (u64, f64)>) -> StepStats {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         let mut t = tick(0, vec![], None);
         for (i, d) in durations {
             t.steps.push(ev(1, i, d, Some(100)));
@@ -171,14 +165,14 @@ mod tests {
 
     #[test]
     fn none_without_steps() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         w.push(tick(0, vec![], None));
         assert!(compute(&w).is_none());
     }
 
     #[test]
     fn stats_and_throughput() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         let mut t = tick(0, vec![], None);
         for i in 0..10 {
             t.steps.push(ev(1, 11 + i, 0.5, Some(1000)));
@@ -236,7 +230,7 @@ mod tests {
 
     #[test]
     fn varying_tokens_are_measured() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         let mut t = tick(0, vec![], None);
         for i in 0..20u64 {
             t.steps.push(ev(

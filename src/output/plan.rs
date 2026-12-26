@@ -1,8 +1,42 @@
 use crate::metrics::units::fmt_count;
 use crate::plan::{ListingFlag, PlanReport, RankedListing};
 
-/// Render the plan report as text.
-pub fn render_to_string(report: &PlanReport, budget: Option<f64>) -> String {
+/// How each listing flag is shown: in the Flags column and in the legend.
+const FLAGS: &[(ListingFlag, &str, &str)] = &[
+    (
+        ListingFlag::CommunityCloud,
+        "c",
+        "Community cloud — third-party hosts, fewer reliability guarantees.",
+    ),
+    (
+        ListingFlag::Spot,
+        "*",
+        "Spot / preemptible — may be interrupted.",
+    ),
+    (
+        ListingFlag::PriceVolatile,
+        "~",
+        "Marketplace price — may change before launch.",
+    ),
+    (
+        ListingFlag::LowReliability,
+        "low-rel",
+        "Host reliability score below 95%.",
+    ),
+    (
+        ListingFlag::CurrentlyUnavailable,
+        "!",
+        "No capacity right now.",
+    ),
+    (
+        ListingFlag::UnknownGpu,
+        "?",
+        "GPU not in the spec database — no estimate.",
+    ),
+];
+
+/// The plan as text for the terminal.
+pub fn terminal(report: &PlanReport) -> String {
     let mut o = String::new();
     let mut ln = |s: String| {
         o.push_str(&s);
@@ -88,11 +122,8 @@ pub fn render_to_string(report: &PlanReport, budget: Option<f64>) -> String {
             "", "", "", "", "", ""
         ));
         for l in &report.listings {
-            let marker = if rec.is_some_and(|r| same(r, l)) {
-                ">"
-            } else {
-                " "
-            };
+            let best = rec.is_some_and(|r| r.listing == l.listing);
+            let marker = if best { ">" } else { " " };
             let gpu = l.display_gpu();
             let gpu = if gpu.chars().count() > 28 {
                 format!("{}…", gpu.chars().take(27).collect::<String>())
@@ -107,34 +138,19 @@ pub fn render_to_string(report: &PlanReport, budget: Option<f64>) -> String {
                 l.listing.hourly_usd,
                 l.duration_range
                     .as_ref()
-                    .map(|d| d.display())
-                    .unwrap_or_else(|| "n/a".into()),
-                l.cost_range
-                    .as_ref()
-                    .map(|c| c.display())
-                    .unwrap_or_else(|| "n/a".into()),
-                format_flags(l),
+                    .map_or("n/a".into(), |d| d.display()),
+                l.cost_range.as_ref().map_or("n/a".into(), |c| c.display()),
+                flags(l),
                 if l.over_budget { " $!" } else { "" }
             ));
         }
         ln(String::new());
-        let any = |f: ListingFlag| report.listings.iter().any(|l| l.listing.flags.contains(&f));
-        if any(ListingFlag::CommunityCloud) {
-            ln("  c  Community cloud — third-party hosts, fewer reliability guarantees.".into());
+        for (flag, symbol, meaning) in FLAGS {
+            if report.listings.iter().any(|l| l.listing.has(*flag)) {
+                ln(format!("  {symbol:<2} {meaning}"));
+            }
         }
-        if any(ListingFlag::Spot) {
-            ln("  *  Spot / preemptible — may be interrupted.".into());
-        }
-        if any(ListingFlag::PriceVolatile) {
-            ln("  ~  Marketplace price — may change before launch.".into());
-        }
-        if any(ListingFlag::CurrentlyUnavailable) {
-            ln("  !  No capacity right now.".into());
-        }
-        if any(ListingFlag::UnknownGpu) {
-            ln("  ?  GPU not in the spec database — no estimate.".into());
-        }
-        if budget.is_some() {
+        if report.listings.iter().any(|l| l.over_budget) {
             ln("  $! Over --budget (never recommended).".into());
         }
         if report.excluded_too_small > 0 {
@@ -196,34 +212,11 @@ pub fn render_to_string(report: &PlanReport, budget: Option<f64>) -> String {
     o
 }
 
-pub fn render(report: &PlanReport, budget: Option<f64>) {
-    print!("{}", render_to_string(report, budget));
-}
-
-fn same(a: &RankedListing, b: &RankedListing) -> bool {
-    a.listing == b.listing
-}
-
-pub(crate) fn format_flags(l: &RankedListing) -> String {
-    let f = &l.listing.flags;
-    let mut parts = vec![];
-    if f.contains(&ListingFlag::CommunityCloud) {
-        parts.push("c");
-    }
-    if f.contains(&ListingFlag::Spot) {
-        parts.push("*");
-    }
-    if f.contains(&ListingFlag::PriceVolatile) {
-        parts.push("~");
-    }
-    if f.contains(&ListingFlag::LowReliability) {
-        parts.push("low-rel");
-    }
-    if f.contains(&ListingFlag::CurrentlyUnavailable) {
-        parts.push("!");
-    }
-    if f.contains(&ListingFlag::UnknownGpu) {
-        parts.push("?");
-    }
-    parts.join(" ")
+fn flags(l: &RankedListing) -> String {
+    let symbols: Vec<&str> = FLAGS
+        .iter()
+        .filter(|(flag, ..)| l.listing.has(*flag))
+        .map(|(_, symbol, _)| *symbol)
+        .collect();
+    symbols.join(" ")
 }

@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use hdrhistogram::Histogram;
 use tracing::warn;
 
-use crate::analysis::bottleneck::{BottleneckDetector, DetectInput};
-use crate::analysis::recommendations::{Accelerator, RecContext, RecommendationEngine};
+use crate::analysis::bottleneck::{detect, DetectInput};
+use crate::analysis::recommendations::{recommend, Accelerator, RecContext};
 use crate::gpu_specs::{ResolvedSpec, SpecDb, DEFAULT_TARGET_PCT};
 use crate::metrics::breakdown::BreakdownSource;
 use crate::metrics::mfu::{MfuEstimate, MfuSource};
 use crate::metrics::timeline::Timeline;
 use crate::metrics::window::{TickWindow, MIN_RELIABLE_SAMPLES};
 use crate::metrics::{breakdown, mfu, steps};
-use crate::samples::{GpuSample, GpuScope, PowerLimit, ProfMetrics, Tick};
+use crate::samples::{GpuSample, GpuScope, PowerLimit, ProfMetrics, Throttle, Tick};
 use crate::session::state::{
     CostImpact, GpuStatus, MfuPercentiles, SessionSnapshot, TargetInfo, TargetSource,
     SCHEMA_VERSION,
@@ -88,7 +88,7 @@ impl Analyzer {
             cfg,
             specs_db,
             specs: HashMap::new(),
-            window: TickWindow::new(),
+            window: TickWindow::default(),
             timeline: Timeline::default(),
             target,
             first_ts: None,
@@ -107,116 +107,72 @@ impl Analyzer {
 
     /// Ingest one tick and return the resulting snapshot.
     pub fn ingest(&mut self, tick: Tick) -> SessionSnapshot {
-        let dt_secs = self
-            .last_ts
-            .map(|p| tick.timestamp_ms.saturating_sub(p) as f64 / 1000.0)
-            .unwrap_or(0.0)
-            .min(3600.0);
-        self.first_ts.get_or_insert(tick.timestamp_ms);
-        self.last_ts = Some(tick.timestamp_ms);
-        self.ticks += 1;
-
-        for g in &tick.gpus {
-            if !self.specs.contains_key(&g.name) {
-                let r = self.specs_db.resolve(&g.name);
-                if !r.known() {
-                    warn!(gpu = %g.name, "GPU not in spec database — peak TFLOPS unknown");
-                }
-                self.specs.insert(g.name.clone(), r);
-            }
-            if let Some(v) = g.vram_used_mib {
-                let p = self.peak_vram.entry(g.index).or_insert(0);
-                *p = (*p).max(v);
-                let h = self.vram_hist.entry(g.index).or_default();
-                h.push_back(v);
-                while h.len() > LEAK_TICKS {
-                    h.pop_front();
-                }
-            }
-        }
-        for s in &tick.steps {
-            self.timeline.record(s);
-        }
-        // Kept when the job lets go of its GPUs at the end.
-        if self.cfg.target_mfu.is_none() && !tick.gpus.is_empty() {
-            self.target = self.target_for(&tick.gpus);
-        }
-        self.window.push(tick);
+        let dt_secs = self.last_ts.map_or(0.0, |last| {
+            (tick.timestamp_ms.saturating_sub(last) as f64 / 1000.0).min(3600.0)
+        });
+        self.record(tick);
 
         let elapsed = self.elapsed_secs();
         let est = mfu::compute(&self.window, &self.specs);
         self.record_mfu(&est);
+        let cost = self.cost_impact(&est, dt_secs);
         let bd = breakdown::infer(&self.window);
         let step_stats = steps::compute(&self.window);
         let wall_clock = self.timeline.summary();
-
-        let latest = self.window.latest().expect("just pushed");
-        if let Some(f) = latest.hook_peers.iter().find_map(|p| p.framework.clone()) {
-            self.framework = Some(f);
-        }
+        let latest = self.window.latest().expect("just recorded");
         let gpus = self.gpu_statuses(latest, elapsed);
-        let busy_mean = mfu::per_gpu_mean(&self.window, |g| g.busy_pct().map(f64::from));
-        let divergence = (busy_mean.len() > 1).then(|| {
-            let max = busy_mean.values().cloned().fold(f64::MIN, f64::max);
-            let min = busy_mean.values().cloned().fold(f64::MAX, f64::min);
+
+        let busy = mfu::per_gpu_mean(&self.window, |g| g.busy_pct().map(f64::from));
+        let divergence = (busy.len() > 1).then(|| {
+            let max = busy.values().copied().fold(f64::MIN, f64::max);
+            let min = busy.values().copied().fold(f64::MAX, f64::min);
             (max - min) as f32
         });
-        let busy_pct = (!busy_mean.is_empty())
-            .then(|| (busy_mean.values().sum::<f64>() / busy_mean.len() as f64) as f32);
-        let mean = |signal: fn(&ProfMetrics) -> Option<f32>| {
-            let v = mfu::per_gpu_mean(&self.window, |g| {
+        let counter = |signal: fn(&ProfMetrics) -> Option<f32>| {
+            let means = mfu::per_gpu_mean(&self.window, |g| {
                 g.prof.as_ref().and_then(signal).map(f64::from)
             });
-            (!v.is_empty()).then(|| v.values().sum::<f64>() / v.len() as f64)
+            mean(means.into_values())
         };
-        let memory_bound = match (mean(|p| p.dram_active_pct), mean(|p| p.tensor_active_pct)) {
-            (Some(dram), Some(tensor)) => breakdown::is_memory_bound(dram, tensor),
-            _ => false,
-        };
-        let clocks: Vec<f32> = gpus.iter().filter_map(|g| g.clock_pct_of_boost).collect();
-        let clock_pct =
-            (!clocks.is_empty()).then(|| clocks.iter().sum::<f32>() / clocks.len() as f32);
+        let memory_bound = counter(|p| p.dram_active_pct)
+            .zip(counter(|p| p.tensor_active_pct))
+            .is_some_and(|(dram, tensor)| breakdown::is_memory_bound(dram, tensor));
 
+        let throttled = |by: fn(&Throttle) -> bool| {
+            latest
+                .gpus
+                .iter()
+                .filter(move |g| g.throttle.as_ref().is_some_and(by))
+        };
+        let capped: Vec<&GpuSample> = throttled(|t| t.power_cap).collect();
+        let limits = || capped.iter().filter_map(|g| g.power_limit());
         let (target_mfu, target_mfu_source) = self.target;
-        let capped: Vec<&GpuSample> = latest
-            .gpus
-            .iter()
-            .filter(|g| g.throttle.is_some_and(|t| t.power_cap))
-            .collect();
-        let power_limit = capped
-            .iter()
-            .filter_map(|g| g.power_limit())
-            .min_by(|a, b| a.share().total_cmp(&b.share()));
 
-        let detect = DetectInput {
+        let bottleneck = detect(&DetectInput {
             mfu: &est,
             breakdown: &bd,
             has_gpu_backend: self.cfg.has_gpu_backend(),
             gpus_in_use: latest.gpus.len(),
-            thermal_throttle: latest
-                .gpus
-                .iter()
-                .any(|g| g.throttle.is_some_and(|t| t.thermal())),
+            thermal_throttle: throttled(Throttle::thermal).next().is_some(),
             power_cap: !capped.is_empty(),
             power_cap_normal: capped.iter().all(|g| self.power_cap_is_normal(g)),
-            power_limit_lowered: capped
-                .iter()
-                .any(|g| g.power_limit().is_some_and(|p| p.lowered())),
-            hw_slowdown: latest
-                .gpus
-                .iter()
-                .any(|g| g.throttle.is_some_and(|t| t.hw_slowdown)),
-            clock_pct_of_boost: clock_pct,
-            busy_pct,
+            power_limit_lowered: limits().any(|p| p.lowered()),
+            hw_slowdown: throttled(|t| t.hw_slowdown).next().is_some(),
+            clock_pct_of_boost: mean(
+                gpus.iter()
+                    .filter_map(|g| g.clock_pct_of_boost)
+                    .map(f64::from),
+            )
+            .map(|pct| pct as f32),
+            busy_pct: mean(busy.into_values()).map(|pct| pct as f32),
             steps_erratic: step_stats.as_ref().is_some_and(|s| s.erratic),
             memory_bound,
             outside_steps_pct: wall_clock.as_ref().map(|w| w.outside_steps_pct()),
             gpu_divergence_ppt: divergence,
             target_mfu,
             samples: self.window.len(),
-        };
-        let bottleneck = BottleneckDetector::detect(&detect);
-        let recommendation = RecommendationEngine::recommend(
+        });
+        let recommendation = recommend(
             bottleneck,
             &RecContext {
                 accel: self.cfg.accelerator(),
@@ -225,60 +181,13 @@ impl Analyzer {
                 data_wait_pct: bd.data_wait_pct,
                 split_measured: bd.source == BreakdownSource::Instrumented,
                 target_mfu,
-                power_limit,
+                power_limit: limits().min_by(|a, b| a.share().total_cmp(&b.share())),
                 // Steps outlive the connection when the job is shutting down.
                 hook_active: !latest.hook_peers.is_empty() || step_stats.is_some(),
                 steps: step_stats.as_ref(),
                 wall_clock: wall_clock.as_ref(),
             },
         );
-
-        let cost = self.cfg.cost_per_hour.map(|cph| {
-            let target = target_mfu as f64;
-            let waste_ratio = match est.mfu_pct {
-                Some(m) => ((target - m as f64) / target).clamp(0.0, 1.0),
-                // No GPU in use at all → everything is waste; unknown → assume none.
-                None if latest.gpus.is_empty() && self.cfg.has_gpu_backend() => 1.0,
-                None => 0.0,
-            };
-            self.spent_usd += cph * dt_secs / 3600.0;
-            self.wasted_usd += cph * waste_ratio * dt_secs / 3600.0;
-            CostImpact {
-                cost_per_hour: cph,
-                waste_ratio,
-                waste_per_hour: cph * waste_ratio,
-                spent_usd: self.spent_usd,
-                wasted_usd: self.wasted_usd,
-                is_lower_bound: est.upper_bound,
-            }
-        });
-
-        let percentiles =
-            (self.hist.len() as usize >= MIN_RELIABLE_SAMPLES).then(|| MfuPercentiles {
-                p50: self.hist.value_at_quantile(0.50) as f32 / 10.0,
-                p75: self.hist.value_at_quantile(0.75) as f32 / 10.0,
-                p95: self.hist.value_at_quantile(0.95) as f32 / 10.0,
-            });
-
-        let mut warnings = self.cfg.warnings.clone();
-        for g in &gpus {
-            if g.peak_tflops.is_none() {
-                warnings.push(format!(
-                    "{} is not in the GPU spec database — TFLOPS and peak-relative figures \
-                     are unavailable",
-                    g.name
-                ));
-            }
-        }
-        warnings.dedup();
-        warnings.extend(lowered_power_warning(&gpus));
-        if let Some(pct) = est.rejected_declared_pct {
-            warnings.push(format!(
-                "The training hook declares {:.1}× the FLOPs these GPUs can do, so its FLOPs are \
-                 ignored. For mixture-of-experts models, declare only the active parameters",
-                pct / 100.0
-            ));
-        }
 
         SessionSnapshot {
             schema_version: SCHEMA_VERSION,
@@ -295,8 +204,9 @@ impl Analyzer {
             backend: self.cfg.backend.clone(),
             metrics_source: self.cfg.metrics_source.clone(),
             gpu_name: gpu_set_name(&gpus),
+            warnings: self.warnings(&gpus, &est),
             mfu: est,
-            mfu_percentiles: percentiles,
+            mfu_percentiles: self.mfu_percentiles(),
             peak_mfu_pct: self.peak_mfu,
             breakdown: bd,
             bottleneck,
@@ -313,8 +223,96 @@ impl Analyzer {
             target_mfu_pct: target_mfu,
             target_mfu_source,
             ticks_observed: self.ticks,
-            warnings,
         }
+    }
+
+    /// Add a tick to everything that is kept for the session.
+    fn record(&mut self, tick: Tick) {
+        self.first_ts.get_or_insert(tick.timestamp_ms);
+        self.last_ts = Some(tick.timestamp_ms);
+        self.ticks += 1;
+        for g in &tick.gpus {
+            if !self.specs.contains_key(&g.name) {
+                let spec = self.specs_db.resolve(&g.name);
+                if !spec.known() {
+                    warn!(gpu = %g.name, "GPU not in spec database — peak TFLOPS unknown");
+                }
+                self.specs.insert(g.name.clone(), spec);
+            }
+            if let Some(used) = g.vram_used_mib {
+                let peak = self.peak_vram.entry(g.index).or_insert(0);
+                *peak = (*peak).max(used);
+                let history = self.vram_hist.entry(g.index).or_default();
+                history.push_back(used);
+                if history.len() > LEAK_TICKS {
+                    history.pop_front();
+                }
+            }
+        }
+        for step in &tick.steps {
+            self.timeline.record(step);
+        }
+        if let Some(name) = tick.hook_peers.iter().find_map(|p| p.framework.as_ref()) {
+            self.framework = Some(name.clone());
+        }
+        // Kept when the job lets go of its GPUs at the end.
+        if self.cfg.target_mfu.is_none() && !tick.gpus.is_empty() {
+            self.target = self.target_for(&tick.gpus);
+        }
+        self.window.push(tick);
+    }
+
+    /// What the last `dt_secs` cost, and how much of it went to waste.
+    fn cost_impact(&mut self, est: &MfuEstimate, dt_secs: f64) -> Option<CostImpact> {
+        let cost_per_hour = self.cfg.cost_per_hour?;
+        let target = f64::from(self.target.0);
+        let gpus_idle = self.window.latest().is_some_and(|t| t.gpus.is_empty());
+        let waste_ratio = match est.mfu_pct {
+            Some(mfu) => ((target - f64::from(mfu)) / target).clamp(0.0, 1.0),
+            // No GPU in use at all → everything is waste; unknown → assume none.
+            None if gpus_idle && self.cfg.has_gpu_backend() => 1.0,
+            None => 0.0,
+        };
+        self.spent_usd += cost_per_hour * dt_secs / 3600.0;
+        self.wasted_usd += cost_per_hour * waste_ratio * dt_secs / 3600.0;
+        Some(CostImpact {
+            cost_per_hour,
+            waste_ratio,
+            waste_per_hour: cost_per_hour * waste_ratio,
+            spent_usd: self.spent_usd,
+            wasted_usd: self.wasted_usd,
+            is_lower_bound: est.upper_bound,
+        })
+    }
+
+    fn mfu_percentiles(&self) -> Option<MfuPercentiles> {
+        let at = |quantile| self.hist.value_at_quantile(quantile) as f32 / 10.0;
+        (self.hist.len() as usize >= MIN_RELIABLE_SAMPLES).then(|| MfuPercentiles {
+            p50: at(0.50),
+            p75: at(0.75),
+            p95: at(0.95),
+        })
+    }
+
+    fn warnings(&self, gpus: &[GpuStatus], est: &MfuEstimate) -> Vec<String> {
+        let mut warnings = self.cfg.warnings.clone();
+        warnings.extend(gpus.iter().filter(|g| g.peak_tflops.is_none()).map(|g| {
+            format!(
+                "{} is not in the GPU spec database — TFLOPS and peak-relative figures \
+                 are unavailable",
+                g.name
+            )
+        }));
+        warnings.dedup();
+        warnings.extend(lowered_power_warning(gpus));
+        warnings.extend(est.rejected_declared_pct.map(|pct| {
+            format!(
+                "The training hook declares {:.1}× the FLOPs these GPUs can do, so its FLOPs are \
+                 ignored. For mixture-of-experts models, declare only the active parameters",
+                pct / 100.0
+            )
+        }));
+        warnings
     }
 
     /// The default target for these GPUs, weighted by their peak like MFU is.
@@ -450,7 +448,7 @@ fn lowered_power_warning(gpus: &[GpuStatus]) -> Option<String> {
 
 /// Sustained growth: the last `LEAK_TICKS` readings never decrease, most of
 /// them increase, and total growth is a meaningful share of device memory.
-pub fn is_leaking(hist: &VecDeque<u64>, total_mib: u64) -> bool {
+fn is_leaking(hist: &VecDeque<u64>, total_mib: u64) -> bool {
     if hist.len() < LEAK_TICKS {
         return false;
     }
@@ -460,6 +458,11 @@ pub fn is_leaking(hist: &VecDeque<u64>, total_mib: u64) -> bool {
     let growth = v[v.len() - 1].saturating_sub(v[0]) as f64;
     let min_growth = (total_mib.max(1) as f64 * LEAK_MIN_GROWTH_FRAC).max(64.0);
     non_decreasing && increases * 2 >= v.len() && growth >= min_growth
+}
+
+fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, count) = values.fold((0.0, 0), |(sum, count), v| (sum + v, count + 1));
+    (count > 0).then(|| sum / f64::from(count))
 }
 
 fn gpu_set_name(gpus: &[GpuStatus]) -> String {
@@ -681,17 +684,11 @@ mod tests {
             if i >= 14 {
                 t.steps.push(StepEvent {
                     pid: 1,
-                    rank: None,
                     step: i,
                     t_end_ms: i * 1000,
                     step_s: 1.0,
-                    data_s: None,
-                    checkpoint_s: None,
-                    compute_s: None,
-                    optimizer_s: None,
-                    tokens: None,
-                    samples: None,
                     flops: Some(0.10 * 165.2e12),
+                    ..Default::default()
                 });
             }
             last = Some(a.ingest(t));

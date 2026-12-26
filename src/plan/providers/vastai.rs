@@ -15,8 +15,12 @@ const MIN_RELIABILITY: f64 = 0.90;
 const MIN_GPU_RAM_MB: [u32; 4] = [0, 23_000, 39_000, 79_000];
 
 pub async fn fetch_listings() -> Result<Vec<GpuListing>> {
-    let requests = MIN_GPU_RAM_MB.into_iter().map(fetch_offers).collect();
-    parse(&merge(super::futures_join(requests).await)?)
+    let requests = MIN_GPU_RAM_MB.map(|mb| tokio::spawn(fetch_offers(mb)));
+    let mut replies = Vec::new();
+    for request in requests {
+        replies.push(request.await?);
+    }
+    parse(&merge(replies)?)
 }
 
 async fn fetch_offers(min_gpu_ram_mb: u32) -> Result<Value> {

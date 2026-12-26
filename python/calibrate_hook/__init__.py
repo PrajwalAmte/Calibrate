@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
 import threading
 import time
 import warnings
@@ -128,7 +129,7 @@ def _multiplied_params(model: Any) -> int:
     out unless another layer shares it (a tied output layer multiplies by it).
     """
     total = _param_counts(model)[0]
-    torch = __import__("sys").modules.get("torch")
+    torch = sys.modules.get("torch")
     if torch is None:
         return total
     lookups = (torch.nn.Embedding, torch.nn.EmbeddingBag)
@@ -145,15 +146,9 @@ def _multiplied_params(model: Any) -> int:
     return total - sum(n for key, n in tables.items() if key not in multiplied)
 
 
-def _count_params(model: Any) -> Optional[int]:
-    try:
-        return _multiplied_params(model)
-    except Exception:
-        return None
-
-
 def _device_name() -> Optional[str]:
-    torch = __import__("sys").modules.get("torch")
+    """The device PyTorch works on; ``None`` when it is not loaded."""
+    torch = sys.modules.get("torch")
     if torch is None:
         return None
     try:
@@ -167,14 +162,11 @@ def _device_name() -> Optional[str]:
 
 
 def _synchronize() -> None:
-    torch = __import__("sys").modules.get("torch")
-    if torch is None:
-        return
+    """Wait until the GPU has finished the work queued so far."""
     try:
-        if torch.cuda.is_available() and torch.cuda.is_initialized():
-            torch.cuda.synchronize()
-        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            torch.mps.synchronize()
+        kind = (_device_name() or "cpu").split(":")[0]
+        if kind != "cpu":
+            getattr(sys.modules["torch"], kind).synchronize()
     except Exception:
         pass
 
@@ -229,7 +221,6 @@ class Hook:
         self._begin: Optional[float] = None
         self._phases: dict = {}
         self._checkpoint_s = 0.0
-        self._lock = threading.Lock()
         self.rank = rank if rank is not None else _env_int("RANK", "LOCAL_RANK")
         self.world_size = (
             world_size if world_size is not None else _env_int("WORLD_SIZE")
@@ -369,8 +360,7 @@ class Hook:
             try:
                 if self.sync == "phases":
                     _synchronize()
-                dt = self._clock() - t0
-                self._phases[name] = self._phases.get(name, 0.0) + dt
+                self.add_phase(name, self._clock() - t0)
             except Exception:
                 pass
 
@@ -403,8 +393,22 @@ def _register(hook: Hook, auto: bool) -> None:
         _AUTO_HOOK = None
 
 
-def _manual_in_use() -> bool:
-    return _MANUAL
+def _looks_like_moe(model: Any) -> bool:
+    try:
+        return is_mixture_of_experts(model)
+    except Exception:
+        return False
+
+
+def _model_flops_per_token(model: Any, seq_len: int, mode: str) -> Optional[float]:
+    try:
+        n_params = _multiplied_params(model)
+    except Exception:
+        return None
+    cfg = getattr(model, "config", None)
+    layers = int(getattr(cfg, "num_hidden_layers", 0) or 0)
+    hidden = int(getattr(cfg, "hidden_size", 0) or 0)
+    return transformer_flops_per_token(n_params, layers, hidden, seq_len, mode) or None
 
 
 def start(
@@ -419,39 +423,26 @@ def start(
     """Create (once per process) and return the global hook.
 
     Pass ``model`` to derive FLOPs per token from its parameter count, without
-    embedding tables that are only looked up (and,
-    for Hugging Face models, its layer count and width when ``seq_len`` is
-    given), or pass ``flops_per_token`` explicitly. Without either, step
-    timings are still reported but MFU falls back to hardware counters. The
-    same happens for a mixture-of-experts ``model``, whose parameter count
+    embedding tables that are only looked up; with ``seq_len``, the attention
+    of Hugging Face models is counted too. Or pass ``flops_per_token``. Without
+    either, step times are still reported, but MFU comes from hardware counters.
+    The same happens for a mixture-of-experts ``model``, whose parameter count
     overstates its work: pass ``flops_per_token`` for the active parameters.
     """
     global _GLOBAL
     with _GLOBAL_LOCK:
         if _GLOBAL is not None:
             return _GLOBAL
-        moe = False
         if flops_per_token is None and model is not None:
-            try:
-                moe = is_mixture_of_experts(model)
-                if moe:
-                    warnings.warn(
-                        "calibrate_hook: this is a mixture-of-experts model, so FLOPs are not "
-                        "derived from its size. For measured MFU pass flops_per_token="
-                        "transformer_flops_per_token(<active parameters>, ...)",
-                        stacklevel=2,
-                    )
-            except Exception:
-                pass
-        if flops_per_token is None and model is not None and not moe:
-            n = _count_params(model)
-            cfg = getattr(model, "config", None)
-            layers = int(getattr(cfg, "num_hidden_layers", 0) or 0)
-            hidden = int(getattr(cfg, "hidden_size", 0) or 0)
-            if n:
-                flops_per_token = transformer_flops_per_token(
-                    n, layers, hidden, seq_len, mode=mode
+            if _looks_like_moe(model):
+                warnings.warn(
+                    "calibrate_hook: this is a mixture-of-experts model, so FLOPs are not "
+                    "derived from its size. For measured MFU pass flops_per_token="
+                    "transformer_flops_per_token(<active parameters>, ...)",
+                    stacklevel=2,
                 )
+            else:
+                flops_per_token = _model_flops_per_token(model, seq_len, mode)
         _GLOBAL = Hook(
             flops_per_token=flops_per_token,
             sync=sync,
@@ -462,10 +453,12 @@ def start(
 
 
 def get() -> Optional[Hook]:
+    """The hook ``start`` created, if any."""
     return _GLOBAL
 
 
 def stop() -> None:
+    """Close the hook ``start`` created."""
     global _GLOBAL
     with _GLOBAL_LOCK:
         if _GLOBAL is not None:

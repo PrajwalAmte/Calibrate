@@ -330,8 +330,8 @@ pub(crate) mod tests {
     use crate::collectors::testing::{gpu, tick};
     use crate::collectors::GpuScope;
     use crate::gpu_specs::SpecDb;
-    use crate::session::lifecycle::SessionConfig;
-    use calibrate_core::session::analyzer::Analyzer;
+
+    use calibrate_core::session::analyzer::{Analyzer, SessionConfig};
 
     pub fn sample_snapshot() -> SessionSnapshot {
         let cfg = SessionConfig {

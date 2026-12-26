@@ -87,16 +87,11 @@ impl Gpm {
     /// Resolve the GPM symbols from the NVML library. `None` when NVML is
     /// missing or too old.
     pub fn load() -> Option<Self> {
-        let names: &[&str] = if cfg!(target_os = "windows") {
-            &["nvml.dll"]
-        } else {
-            &["libnvidia-ml.so.1", "libnvidia-ml.so"]
-        };
         // SAFETY: loading the vendor NVML library; its initializers are the
         // same ones nvml-wrapper already ran.
-        let lib = names
-            .iter()
-            .find_map(|n| unsafe { libloading::Library::new(*n).ok() })?;
+        let lib = ["libnvidia-ml.so.1", "libnvidia-ml.so"]
+            .into_iter()
+            .find_map(|name| unsafe { libloading::Library::new(name).ok() })?;
         // SAFETY: the signatures match nvml.h for these symbols.
         unsafe {
             let query_support = *lib
@@ -119,8 +114,16 @@ impl Gpm {
         }
     }
 
+    /// How many of this machine's GPUs support GPM.
+    pub fn supported_devices(&self, nvml: &nvml_wrapper::Nvml) -> u32 {
+        (0..nvml.device_count().unwrap_or(0))
+            .filter_map(|i| nvml.device_by_index(i).ok())
+            .filter(|device| self.is_supported(device))
+            .count() as u32
+    }
+
     /// Whether the device supports GPM.
-    pub fn is_supported(&self, device: &nvml_wrapper::Device) -> bool {
+    fn is_supported(&self, device: &nvml_wrapper::Device) -> bool {
         // SAFETY: valid device handle from nvml-wrapper; struct is POD.
         unsafe {
             let mut s = GpmSupport {

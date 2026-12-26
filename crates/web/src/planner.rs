@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use calibrate_core::gpu_specs::SpecDb;
 use calibrate_core::plan::model::{infer_spec_from_params, HfConfig, ModelSpec, ParamSource};
 use calibrate_core::plan::{
-    build_report, parse_listings, vram::estimator::validate, Availability, PlanParams, PlanReport,
+    build_report, parse_listings, vram::validate, Availability, PlanParams, PlanReport,
     TrainingSetup,
 };
 use serde::Deserialize;

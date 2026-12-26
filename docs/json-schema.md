@@ -81,11 +81,13 @@ samples_per_sec, ranks`. Timing fields exclude the first 10 (warm-up) steps.
 
 ## `compare --output json`
 
-`rows[]` (`metric`, `unit`, `baseline`, `current`, `change`, `points`,
-`verdict`), `gate` (`metric`, `change_pct`; `null` when nothing is comparable),
-`gate_skipped` (why there is no gate although figures exist, for example
-different hardware; otherwise `null`) and `notes[]`. `change` is a relative percentage, or a difference in points
-when `points` is true.
+* `rows[]`: `metric`, `unit`, `baseline`, `current`, `change`, `points`, `verdict`.
+  `change` is a relative percentage, or a difference in points when `points` is true.
+* `gate`: the `metric` and `change_pct` that `--fail-on-regression` judges; `null`
+  when nothing is comparable.
+* `gate_skipped`: why there is no gate although figures exist, for example different
+  hardware; otherwise `null`.
+* `notes[]`.
 
 ## Raw traces (`--record-raw`)
 

@@ -9,6 +9,7 @@
 //! a monitoring error is reported and the job carries on.
 
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,18 +17,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
-use crate::cli::{OutputFormat, RunArgs, SyncMode, WatchArgs};
-use crate::collectors::runner::{self, RunnerConfig, Target};
+use crate::cli::{RunArgs, SyncMode};
+use crate::collectors::runner::Target;
 use crate::commands::report;
-use crate::commands::watch::{self, Source, WatchSettings};
 use crate::metrics::units::{fmt_hms, fmt_pct};
-use crate::output::summary::SummaryReport;
-use crate::output::OutputRenderer;
+use crate::output::{summary, OutputRenderer};
 use crate::report::TraceOptions;
+use crate::session::monitor::{monitor, Settings, Source};
 use crate::session::state::SessionSnapshot;
 use crate::util::Throttle;
+
+const DEFAULT_INTERVAL_SECS: f64 = 1.0;
 
 /// The training hook, carried in the binary so nothing needs installing.
 const HOOK_FILES: &[(&str, &str)] = &[
@@ -77,34 +79,6 @@ fn python_path(hook: &Path, existing: Option<OsString>) -> Result<OsString> {
     std::env::join_paths(parts).context("building PYTHONPATH")
 }
 
-fn watch_args(args: &RunArgs) -> WatchArgs {
-    let interval = args
-        .interval
-        .or(crate::config::get().file.watch.interval)
-        .unwrap_or(1.0);
-    WatchArgs {
-        pid: None,
-        process_name: None,
-        auto: false,
-        gpus: None,
-        replay: None,
-        replay_speed: None,
-        no_children: false,
-        cost_per_hour: args.cost_per_hour,
-        interval: Some(interval),
-        target_mfu: args.target_mfu,
-        duration: None,
-        output: OutputFormat::None,
-        metrics_source: args.metrics_source,
-        hook_dir: args.hook_dir.clone(),
-        record: args.record.clone(),
-        record_raw: args.record_raw.clone(),
-        prometheus_listen: args.prometheus_listen.clone(),
-        otlp_endpoint: args.otlp_endpoint.clone(),
-        otlp_headers: args.otlp_headers.clone(),
-    }
-}
-
 /// The script or program being run, without its arguments: reports are meant
 /// to be shared, and arguments can hold tokens and private paths.
 fn command_title(command: &[OsString]) -> String {
@@ -121,34 +95,28 @@ fn command_title(command: &[OsString]) -> String {
 
 /// Exit status as a shell would report it.
 fn exit_code(status: ExitStatus) -> i32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return 128 + signal;
-        }
-    }
-    status.code().unwrap_or(1)
+    status
+        .code()
+        .or(status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
 }
 
 pub async fn run(args: RunArgs) -> Result<()> {
-    let mut wargs = watch_args(&args);
-    let settings = watch::resolve_settings(&wargs)?;
-    for path in [&args.record, &args.record_raw, &args.report]
+    let mut settings = Settings::resolve(args.monitor, DEFAULT_INTERVAL_SECS)?;
+    for path in [&settings.record, &settings.record_raw, &args.report]
         .into_iter()
         .flatten()
     {
         std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     }
     // A report is built from the recording; keep a temporary one if needed.
-    let scratch = match (&args.report, &args.record) {
-        (Some(_), None) => {
-            let file = tempfile::NamedTempFile::new().context("creating a temporary recording")?;
-            wargs.record = Some(file.path().to_path_buf());
-            Some(file)
-        }
-        _ => None,
-    };
+    let mut scratch = None;
+    if args.report.is_some() && settings.record.is_none() {
+        let file = tempfile::NamedTempFile::new().context("creating a temporary recording")?;
+        settings.record = Some(file.path().to_path_buf());
+        scratch = Some(file);
+    }
+    let recording = settings.record.clone();
 
     let program = &args.command[0];
     let mut command = Command::new(program);
@@ -180,10 +148,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
     signals.forward_to(pid);
     eprintln!("[calibrate] started PID {pid} — live view from another terminal: calibrate watch --pid {pid}");
 
-    let (status, measured) = tokio::join!(
-        wait(&mut child),
-        measure(&wargs, settings, pid, args.status_every)
-    );
+    let (status, measured) = tokio::join!(child.wait(), measure(settings, pid, args.status_every));
     drop(hook_files);
     match measured {
         Ok(true) => {}
@@ -192,7 +157,7 @@ pub async fn run(args: RunArgs) -> Result<()> {
         }
         Err(e) => eprintln!("[calibrate] monitoring failed (the job was not affected): {e:#}"),
     }
-    if let (Some(out), Some(recording)) = (&args.report, &wargs.record) {
+    if let (Some(out), Some(recording)) = (&args.report, &recording) {
         let title = format!("calibrate run — {}", command_title(&args.command));
         match report::write_html(recording, out, &title, TraceOptions::default()) {
             Ok(()) => eprintln!("[calibrate] report: {}", out.display()),
@@ -203,50 +168,31 @@ pub async fn run(args: RunArgs) -> Result<()> {
         }
     }
     drop(scratch);
-    let code = exit_code(status?);
+    let code = exit_code(status.context("waiting for the command")?);
     if code != 0 {
         std::process::exit(code);
     }
     Ok(())
 }
 
-async fn wait(child: &mut Child) -> Result<ExitStatus> {
-    child.wait().await.context("waiting for the command")
-}
-
 /// Monitor `pid` until it exits. Returns whether anything was measured.
-async fn measure(
-    args: &WatchArgs,
-    settings: WatchSettings,
-    pid: u32,
-    status_every: f64,
-) -> Result<bool> {
+async fn measure(settings: Settings, pid: u32, status_every: f64) -> Result<bool> {
     let stop = Arc::new(AtomicBool::new(false));
-    let (ticks, info) = runner::spawn(
-        RunnerConfig {
-            target: Target::Process {
-                root: pid,
-                include_children: true,
-            },
-            interval: settings.interval,
-            metrics_source: settings.metrics_source,
-            hook_dir: settings.hook_dir.clone(),
-            visible_gpu_fallback: true,
-        },
-        stop.clone(),
-    )?;
+    let target = Target::Process {
+        root: pid,
+        include_children: true,
+        visible_gpu_fallback: true,
+    };
+    let (ticks, info) = settings.collect(target, &stop)?;
     let source = Source {
         ticks,
         info,
         mode: "process",
         pid: Some(pid),
-        warnings: Vec::new(),
     };
     let every = (status_every > 0.0).then(|| Duration::from_secs_f64(status_every));
-    let result = watch::monitor(args, settings, source, stop.clone(), || {
-        Ok(Box::new(RunRenderer::new(every)))
-    })
-    .await;
+    let renderer = || -> Result<Box<dyn OutputRenderer>> { Ok(Box::new(RunRenderer::new(every))) };
+    let result = monitor(settings, source, None, stop.clone(), renderer).await;
     stop.store(true, Ordering::Relaxed);
     Ok(result?.is_some())
 }
@@ -285,20 +231,18 @@ fn status_line(s: &SessionSnapshot) -> String {
 
 impl OutputRenderer for RunRenderer {
     fn render(&mut self, snapshot: &SessionSnapshot) {
-        if let Some(t) = &mut self.status {
-            if !t.try_fire(Instant::now()) {
-                return;
-            }
+        if self
+            .status
+            .as_mut()
+            .is_some_and(|t| t.try_fire(Instant::now()))
+        {
             eprintln!("{}", status_line(snapshot));
         }
     }
 
     fn finish(&mut self, snapshot: Option<&SessionSnapshot>) {
         if let Some(s) = snapshot {
-            eprint!(
-                "{}",
-                SummaryReport::render_titled(s, "calibrate run — summary")
-            );
+            eprint!("{}", summary::render(s, "calibrate run — summary"));
             if s.steps.is_none() {
                 eprintln!(
                     "  Note             : no training steps were reported, so these figures come \
@@ -310,14 +254,12 @@ impl OutputRenderer for RunRenderer {
 }
 
 /// While the job runs, signals meant to stop it go to it, not to calibrate.
-#[cfg(unix)]
 struct Signals {
     interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
     hangup: tokio::signal::unix::Signal,
 }
 
-#[cfg(unix)]
 impl Signals {
     fn new() -> Result<Self> {
         use tokio::signal::unix::{signal, SignalKind};
@@ -352,21 +294,9 @@ impl Signals {
     }
 }
 
-#[cfg(unix)]
 fn in_foreground() -> bool {
     // SAFETY: both calls only read process state.
     unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() }
-}
-
-#[cfg(not(unix))]
-struct Signals;
-
-#[cfg(not(unix))]
-impl Signals {
-    fn new() -> Result<Self> {
-        Ok(Self)
-    }
-    fn forward_to(self, _pid: u32) {}
 }
 
 #[cfg(test)]

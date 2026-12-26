@@ -1,48 +1,101 @@
 //! Cloud GPU pricing: live provider APIs, an on-disk cache, or a local file.
 
-pub mod lambda;
-pub mod runpod;
-pub mod vastai;
+mod lambda;
+mod runpod;
+mod vastai;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::plan::{GpuListing, SkippedProvider};
 
-pub const PROVIDERS: &[&str] = &["runpod", "lambda", "vastai"];
 const DEFAULT_CACHE_TTL_SECS: u64 = 15 * 60;
 
-pub fn canonical_provider(name: &str) -> Option<&'static str> {
-    match name.trim().to_lowercase().as_str() {
-        "runpod" => Some("runpod"),
-        "lambda" | "lambdalabs" | "lambda-labs" => Some("lambda"),
-        "vastai" | "vast.ai" | "vast" => Some("vastai"),
-        _ => None,
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    RunPod,
+    Lambda,
+    VastAi,
 }
 
-/// Result of a pricing lookup.
-pub struct Prices {
-    pub listings: Vec<GpuListing>,
-    pub skipped: Vec<SkippedProvider>,
-    /// "live", "cache", "live+cache" or "file".
-    pub source: String,
+impl Provider {
+    const ALL: [Self; 3] = [Self::RunPod, Self::Lambda, Self::VastAi];
+
+    /// On the command line, in the config file and in cache file names.
+    fn id(self) -> &'static str {
+        match self {
+            Self::RunPod => "runpod",
+            Self::Lambda => "lambda",
+            Self::VastAi => "vastai",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::RunPod => "RunPod",
+            Self::Lambda => "Lambda",
+            Self::VastAi => "Vast.ai",
+        }
+    }
+
+    fn parse(name: &str) -> Result<Self> {
+        match name.trim().to_lowercase().as_str() {
+            "runpod" => Ok(Self::RunPod),
+            "lambda" | "lambdalabs" | "lambda-labs" => Ok(Self::Lambda),
+            "vastai" | "vast.ai" | "vast" => Ok(Self::VastAi),
+            _ => bail!(
+                "unknown provider '{name}' (valid: {})",
+                Self::ALL.map(Self::id).join(", ")
+            ),
+        }
+    }
+
+    async fn fetch(self) -> Result<Vec<GpuListing>> {
+        match self {
+            Self::RunPod => runpod::fetch_listings().await,
+            Self::Lambda => lambda::fetch_listings().await,
+            Self::VastAi => vastai::fetch_listings().await,
+        }
+    }
+
+    fn cache_path(self) -> Option<PathBuf> {
+        let dirs = directories::ProjectDirs::from("", "", "calibrate")?;
+        Some(dirs.cache_dir().join(format!("prices-{}.json", self.id())))
+    }
+
+    /// The last prices fetched and their age in seconds.
+    fn cached(self) -> Option<(Vec<GpuListing>, u64)> {
+        let json = std::fs::read_to_string(self.cache_path()?).ok()?;
+        let cache: CacheEntry = serde_json::from_str(&json).ok()?;
+        Some((cache.listings, now().saturating_sub(cache.fetched_at_unix)))
+    }
+
+    /// Without a writable cache directory the next run fetches again.
+    fn write_cache(self, listings: &[GpuListing]) -> Option<()> {
+        let path = self.cache_path()?;
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let json = serde_json::to_string(&CacheEntry {
+            fetched_at_unix: now(),
+            listings: listings.to_vec(),
+        });
+        std::fs::write(path, json.ok()?).ok()
+    }
+
+    fn note(self, reason: String) -> SkippedProvider {
+        SkippedProvider {
+            name: self.display_name().into(),
+            reason,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct CacheEntry {
     fetched_at_unix: u64,
     listings: Vec<GpuListing>,
-}
-
-fn cache_path(provider: &str) -> Option<PathBuf> {
-    let d = directories::ProjectDirs::from("", "", "calibrate")?;
-    let dir = d.cache_dir().to_path_buf();
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join(format!("prices-{provider}.json")))
 }
 
 fn now() -> u64 {
@@ -52,28 +105,6 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn read_cache(provider: &str, max_age: Option<u64>) -> Option<(Vec<GpuListing>, u64)> {
-    let e: CacheEntry =
-        serde_json::from_str(&std::fs::read_to_string(cache_path(provider)?).ok()?).ok()?;
-    let age = now().saturating_sub(e.fetched_at_unix);
-    if max_age.is_some_and(|m| age > m) {
-        return None;
-    }
-    Some((e.listings, age))
-}
-
-fn write_cache(provider: &str, listings: &[GpuListing]) {
-    if let Some(p) = cache_path(provider) {
-        let e = CacheEntry {
-            fetched_at_unix: now(),
-            listings: listings.to_vec(),
-        };
-        if let Ok(json) = serde_json::to_string(&e) {
-            let _ = std::fs::write(p, json);
-        }
-    }
-}
-
 /// Load listings from a JSON file. See `docs/configuration.md` for the format.
 pub fn load_prices_file(path: &Path) -> Result<Vec<GpuListing>> {
     let text =
@@ -81,96 +112,84 @@ pub fn load_prices_file(path: &Path) -> Result<Vec<GpuListing>> {
     crate::plan::parse_listings(&text).with_context(|| path.display().to_string())
 }
 
-/// Fetch every requested provider concurrently, using fresh cache entries
-/// when allowed. One failing provider never hides the others.
+/// Result of a pricing lookup.
+pub struct Prices {
+    pub listings: Vec<GpuListing>,
+    /// Providers without prices, or with old ones, and why.
+    pub skipped: Vec<SkippedProvider>,
+    /// "live", "cache", "live+cache" or "file".
+    pub source: String,
+}
+
+/// Prices from the providers named in `filter` (default: all), fetched at the
+/// same time. Recent cached prices are used unless `refresh` is set, and older
+/// ones when a provider cannot be reached: one failure never hides the others.
 pub async fn fetch_all(filter: Option<&[String]>, refresh: bool) -> Result<Prices> {
     let settings = crate::config::get();
-    let ttl = settings
+    let max_age = settings
         .file
         .plan
         .price_cache_ttl_secs
         .unwrap_or(DEFAULT_CACHE_TTL_SECS);
-
-    let wanted: Vec<&'static str> = match filter {
-        Some(list) => {
-            let mut v = Vec::new();
-            for p in list {
-                let c = canonical_provider(p).with_context(|| {
-                    format!("unknown provider '{p}' (valid: {})", PROVIDERS.join(", "))
-                })?;
-                if !v.contains(&c) {
-                    v.push(c);
+    let mut wanted = Vec::new();
+    match filter {
+        Some(names) => {
+            for name in names {
+                let provider = Provider::parse(name)?;
+                if !wanted.contains(&provider) {
+                    wanted.push(provider);
                 }
             }
-            v
         }
-        None => PROVIDERS.to_vec(),
-    };
-
-    let mut listings = Vec::new();
-    let mut skipped = Vec::new();
-    let mut used_cache = false;
-    let mut used_live = false;
-    let mut to_fetch = Vec::new();
-
-    for p in &wanted {
-        if settings.offline {
-            match read_cache(p, None) {
-                Some((l, age)) => {
-                    used_cache = true;
-                    skipped_note(&mut skipped, p, age);
-                    listings.extend(l);
-                }
-                None => skipped.push(SkippedProvider {
-                    name: display_name(p).into(),
-                    reason: "offline and no cached prices — use --prices-file".into(),
-                }),
-            }
-        } else if !refresh {
-            match read_cache(p, Some(ttl)) {
-                Some((l, _)) => {
-                    used_cache = true;
-                    listings.extend(l);
-                }
-                None => to_fetch.push(*p),
-            }
-        } else {
-            to_fetch.push(*p);
-        }
+        None => wanted.extend(Provider::ALL),
     }
 
-    let fetch = |p: &'static str| async move {
-        let r = match p {
-            "runpod" => runpod::fetch_listings().await,
-            "lambda" => lambda::fetch_listings().await,
-            _ => vastai::fetch_listings().await,
-        };
-        (p, r)
-    };
-    let results = futures_join(to_fetch.into_iter().map(fetch).collect()).await;
-    for (p, r) in results {
-        match r {
-            Ok(l) => {
-                used_live = true;
-                write_cache(p, &l);
-                listings.extend(l);
-            }
-            Err(e) => {
-                // Fall back to a stale cache rather than showing nothing.
-                if let Some((l, age)) = read_cache(p, None) {
+    let (mut listings, mut skipped) = (Vec::new(), Vec::new());
+    let (mut used_live, mut used_cache) = (false, false);
+    let mut fetching = Vec::new();
+    for provider in wanted {
+        let cached = provider.cached();
+        if settings.offline {
+            match cached {
+                Some((cached, age)) => {
                     used_cache = true;
-                    skipped.push(SkippedProvider {
-                        name: display_name(p).into(),
-                        reason: format!("{e:#} — using cached prices from {} min ago", age / 60),
-                    });
-                    listings.extend(l);
-                } else {
-                    skipped.push(SkippedProvider {
-                        name: display_name(p).into(),
-                        reason: format!("{e:#}"),
-                    });
+                    if age > DEFAULT_CACHE_TTL_SECS {
+                        let hours = age / 3600;
+                        skipped.push(provider.note(format!("offline — prices are {hours} h old")));
+                    }
+                    listings.extend(cached);
                 }
+                None => skipped
+                    .push(provider.note("offline and no cached prices — use --prices-file".into())),
             }
+            continue;
+        }
+        match cached.filter(|(_, age)| !refresh && *age <= max_age) {
+            Some((cached, _)) => {
+                used_cache = true;
+                listings.extend(cached);
+            }
+            None => fetching.push((provider, tokio::spawn(provider.fetch()))),
+        }
+    }
+    for (provider, task) in fetching {
+        match task.await.unwrap_or_else(|e| Err(e.into())) {
+            Ok(fetched) => {
+                used_live = true;
+                provider.write_cache(&fetched);
+                listings.extend(fetched);
+            }
+            Err(e) => match provider.cached() {
+                Some((cached, age)) => {
+                    used_cache = true;
+                    let minutes = age / 60;
+                    skipped.push(provider.note(format!(
+                        "{e:#} — using cached prices from {minutes} min ago"
+                    )));
+                    listings.extend(cached);
+                }
+                None => skipped.push(provider.note(format!("{e:#}"))),
+            },
         }
     }
     let source = match (used_live, used_cache) {
@@ -185,48 +204,17 @@ pub async fn fetch_all(filter: Option<&[String]>, refresh: bool) -> Result<Price
     })
 }
 
-fn skipped_note(skipped: &mut Vec<SkippedProvider>, p: &str, age: u64) {
-    if age > DEFAULT_CACHE_TTL_SECS {
-        skipped.push(SkippedProvider {
-            name: display_name(p).into(),
-            reason: format!("offline — prices are {} h old", age / 3600),
-        });
-    }
-}
-
-pub fn display_name(p: &str) -> &'static str {
-    match p {
-        "runpod" => "RunPod",
-        "lambda" => "Lambda",
-        _ => "Vast.ai",
-    }
-}
-
-/// Await futures concurrently without extra dependencies.
-async fn futures_join<F, T>(futs: Vec<F>) -> Vec<T>
-where
-    F: std::future::Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-{
-    let handles: Vec<_> = futs.into_iter().map(tokio::spawn).collect();
-    let mut out = Vec::new();
-    for h in handles {
-        if let Ok(v) = h.await {
-            out.push(v);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn provider_aliases() {
-        assert_eq!(canonical_provider("Vast.ai"), Some("vastai"));
-        assert_eq!(canonical_provider("LAMBDA"), Some("lambda"));
-        assert_eq!(canonical_provider("aws"), None);
+        assert_eq!(Provider::parse("Vast.ai").unwrap(), Provider::VastAi);
+        assert_eq!(Provider::parse(" LAMBDA").unwrap(), Provider::Lambda);
+        for provider in Provider::ALL {
+            assert_eq!(Provider::parse(provider.id()).unwrap(), provider);
+        }
     }
 
     #[test]
@@ -258,7 +246,11 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_provider_is_an_error() {
-        let r = fetch_all(Some(&["aws".to_string()]), false).await;
-        assert!(r.is_err());
+        let result = fetch_all(Some(&["aws".to_string()]), false).await;
+        let error = result.err().unwrap().to_string();
+        assert_eq!(
+            error,
+            "unknown provider 'aws' (valid: runpod, lambda, vastai)"
+        );
     }
 }

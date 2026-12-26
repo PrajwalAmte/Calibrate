@@ -192,8 +192,6 @@ impl SpecDb {
     }
 }
 
-//  Name matching
-
 /// Tokens that distinguish a different (usually faster) SKU. If the query has
 /// one, the matching spec must have it too — an "RTX 3090 Ti" must never
 /// silently resolve to "RTX 3090".
@@ -260,7 +258,7 @@ fn token_matches(spec_tok: &str, query_tok: &str) -> bool {
 /// Score how well normalised `spec_name` matches normalised `query`.
 /// 0 = no match. Every spec token must match, and every variant token in the
 /// query must be matched. Longer (more specific) specs score higher.
-pub fn match_score(spec_name: &str, query: &str) -> usize {
+fn match_score(spec_name: &str, query: &str) -> usize {
     let spec_tokens: Vec<&str> = spec_name.split_whitespace().collect();
     let query_tokens: Vec<&str> = query.split_whitespace().collect();
     if spec_tokens.is_empty() {

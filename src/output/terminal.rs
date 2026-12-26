@@ -76,7 +76,7 @@ impl TerminalRenderer {
     }
 }
 
-pub fn is_quit_key(code: KeyCode, mods: KeyModifiers) -> bool {
+fn is_quit_key(code: KeyCode, mods: KeyModifiers) -> bool {
     matches!(code, KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc)
         || (mods.contains(KeyModifiers::CONTROL)
             && matches!(code, KeyCode::Char('c') | KeyCode::Char('d')))
@@ -94,10 +94,15 @@ impl OutputRenderer for TerminalRenderer {
         let _ = self.terminal.draw(|f| render_frame(f, snapshot));
     }
 
+    fn refresh(&mut self, snapshot: &SessionSnapshot) {
+        self.render(snapshot);
+    }
+
     fn finish(&mut self, snapshot: Option<&SessionSnapshot>) {
         restore_terminal();
         if let Some(s) = snapshot {
-            crate::output::summary::SummaryReport::print(s);
+            let title = "calibrate watch — session summary";
+            print!("{}", crate::output::summary::render(s, title));
         }
     }
 
@@ -106,8 +111,6 @@ impl OutputRenderer for TerminalRenderer {
         self.quit
     }
 }
-
-//  Rendering
 
 fn render_frame(f: &mut Frame, snap: &SessionSnapshot) {
     let status = status_lines(snap);

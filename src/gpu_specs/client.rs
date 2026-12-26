@@ -6,7 +6,7 @@
 //! run. `--offline` (or `[general] offline = true`) disables fetching
 //! entirely; `CALIBRATE_SPECS_URL` points at a mirror.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use directories::ProjectDirs;
@@ -44,11 +44,11 @@ fn now_unix() -> u64 {
         .as_secs()
 }
 
-fn read_cache(path: &PathBuf) -> Option<CacheFile> {
+fn read_cache(path: &Path) -> Option<CacheFile> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn write_cache(path: &PathBuf, cache: &CacheFile) {
+fn write_cache(path: &Path, cache: &CacheFile) {
     if let Ok(json) = serde_json::to_string_pretty(cache) {
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, json).is_ok() {
@@ -61,7 +61,7 @@ fn write_cache(path: &PathBuf, cache: &CacheFile) {
 pub fn load_remote_specs() -> Option<Vec<GpuSpec>> {
     let settings = crate::config::get();
     let path = cache_path();
-    let mut cache = path.as_ref().and_then(read_cache).unwrap_or_default();
+    let mut cache = path.as_deref().and_then(read_cache).unwrap_or_default();
     let url = settings.specs_url.clone();
     let now = now_unix();
     let same_source = cache.source_url == url;
@@ -97,7 +97,10 @@ pub fn load_remote_specs() -> Option<Vec<GpuSpec>> {
 }
 
 fn fetch(url: &str) -> anyhow::Result<Vec<GpuSpec>> {
-    let client = crate::net::blocking_client(Some(FETCH_TIMEOUT))?;
-    let resp = client.get(url).send()?.error_for_status()?;
-    Ok(resp.json()?)
+    let client = crate::net::client(Some(FETCH_TIMEOUT))?;
+    // Every caller is on a `spawn_blocking` thread, where waiting is fine.
+    tokio::runtime::Handle::current().block_on(async {
+        let reply = client.get(url).send().await?.error_for_status()?;
+        Ok(reply.json().await?)
+    })
 }

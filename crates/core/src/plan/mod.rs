@@ -17,7 +17,7 @@ use crate::plan::model::ModelSpec;
 pub const PLAN_SCHEMA_VERSION: u32 = 1;
 
 /// Per-GPU VRAM estimate. All values in GiB.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct VramBreakdown {
     /// GPUs the workload is spread over (sharding only with DeepSpeed ZeRO-3).
     pub gpu_count: u32,
@@ -72,7 +72,7 @@ pub enum AvailabilityStatus {
     Queue { estimated_wait_minutes: u32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ListingFlag {
     /// Interruptible / preemptible instance.
     Spot,
@@ -104,6 +104,23 @@ pub struct GpuListing {
     pub flags: Vec<ListingFlag>,
 }
 
+impl GpuListing {
+    pub fn has(&self, flag: ListingFlag) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    /// It can be rented right now.
+    pub fn is_launchable(&self) -> bool {
+        self.availability == AvailabilityStatus::Available
+            && !self.has(ListingFlag::CurrentlyUnavailable)
+    }
+
+    /// The price holds, and the host is the provider's own.
+    pub fn is_stable(&self) -> bool {
+        !self.has(ListingFlag::PriceVolatile) && !self.has(ListingFlag::CommunityCloud)
+    }
+}
+
 fn one() -> u32 {
     1
 }
@@ -131,16 +148,9 @@ impl RankedListing {
             self.listing.gpu_model.clone()
         }
     }
-    pub fn is_launchable(&self) -> bool {
-        self.listing.availability == AvailabilityStatus::Available
-            && !self
-                .listing
-                .flags
-                .contains(&ListingFlag::CurrentlyUnavailable)
-    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DurationRange {
     pub low_secs: f64,
     pub high_secs: f64,
@@ -158,7 +168,7 @@ impl DurationRange {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CostRange {
     pub low_usd: f64,
     pub high_usd: f64,

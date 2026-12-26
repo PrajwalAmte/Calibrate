@@ -1,3 +1,8 @@
+//! Finding the training job to watch.
+
+use std::io::IsTerminal;
+
+use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
 
 use crate::collectors::proc_tree;
@@ -6,12 +11,11 @@ use crate::collectors::proc_tree;
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrainingProcess {
     pub pid: u32,
-    pub ppid: u32,
     pub command: String,
 }
 
 /// Truncate to at most `max` characters, on a char boundary.
-pub fn truncate_chars(s: &str, max: usize) -> String {
+fn truncate_chars(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
@@ -29,28 +33,120 @@ impl std::fmt::Display for TrainingProcess {
     }
 }
 
-/// Resolve a PID from the watch entry-points.
-pub fn resolve_pid(
-    pid: Option<u32>,
-    process_name: Option<&str>,
-    auto: bool,
-) -> anyhow::Result<u32> {
-    if let Some(p) = pid {
-        return Ok(p);
+/// One process per line, for messages.
+fn list(processes: &[TrainingProcess]) -> String {
+    let lines: Vec<String> = processes.iter().map(|p| format!("  {p}")).collect();
+    lines.join("\n")
+}
+
+/// The process whose command line matches `pattern` (`--process-name`).
+pub fn by_pattern(pattern: &str) -> Result<u32> {
+    let re = Regex::new(pattern).map_err(|e| {
+        anyhow!(
+            "invalid regex '{pattern}': {e}\n\
+             \n\
+             Examples of valid patterns:\n\
+               --process-name \"train\\.py\"\n\
+               --process-name \"torch|lightning\"\n\
+               --process-name \"minerva\""
+        )
+    })?;
+    let (matches, found) = search(|command| re.is_match(command));
+    match found.as_slice() {
+        [] => bail!(
+            "no running process matches the pattern '{pattern}'.\n\
+             \n\
+             Check currently visible processes with:\n\
+               ps aux | grep python\n\
+             Or use --auto to scan for training jobs automatically."
+        ),
+        [one] => {
+            if matches > 1 {
+                eprintln!(
+                    "[calibrate] {matches} matching processes belong to one tree — attaching to \
+                     its root (children are included):\n  {one}"
+                );
+            }
+            Ok(one.pid)
+        }
+        several => bail!(
+            "{} unrelated processes match '{pattern}' — be more specific:\n\n\
+             {}\n\n\
+             Use --pid <N> to attach to a specific one, or refine your pattern.",
+            several.len(),
+            list(several)
+        ),
     }
-    if let Some(pattern) = process_name {
-        return resolve_by_pattern(pattern);
+}
+
+/// The running training job (`--auto`); asks which one if there are several.
+pub fn auto() -> Result<u32> {
+    let found = training_processes();
+    match found.as_slice() {
+        [] => bail!(
+            "no active training processes detected.\n\
+             \n\
+             calibrate looks for Python processes and launchers (torchrun, accelerate,\n\
+             deepspeed) that use torch, tensorflow, jax, keras or lightning, or whose\n\
+             command line contains 'train', 'finetune' or 'pretrain'.\n\
+             \n\
+             If your process is running, try:\n\
+               calibrate watch --process-name \"<script_name>\"\n\
+               calibrate watch --pid $(pgrep -f train.py)"
+        ),
+        [one] => {
+            eprintln!("[calibrate] Auto-detected training process:\n  {one}");
+            Ok(one.pid)
+        }
+        several if !std::io::stdin().is_terminal() => bail!(
+            "{} training processes found and stdin is not a terminal, so no menu \
+             can be shown:\n\n{}\n\nUse --pid <N>.",
+            several.len(),
+            list(several)
+        ),
+        several => choose(several),
     }
-    if auto {
-        return resolve_auto();
+}
+
+/// A numbered menu on stderr.
+fn choose(processes: &[TrainingProcess]) -> Result<u32> {
+    let n = processes.len();
+    eprintln!("[calibrate] Multiple training processes found. Select one:\n");
+    for (i, p) in processes.iter().enumerate() {
+        eprintln!("  [{:>2}]  {p}", i + 1);
     }
-    anyhow::bail!("no target process specified — use --pid, --process-name, --auto or --gpus");
+    eprint!("\nEnter number [1-{n}]: ");
+    let mut input = String::new();
+    std::io::stdin()
+        .read_line(&mut input)
+        .context("failed to read selection")?;
+    let input = input.trim();
+    input
+        .parse::<usize>()
+        .ok()
+        .and_then(|choice| processes.get(choice.checked_sub(1)?))
+        .map(|p| p.pid)
+        .ok_or_else(|| anyhow!("invalid selection '{input}' — expected a number between 1 and {n}"))
+}
+
+/// Training-like processes, one per process tree.
+pub fn training_processes() -> Vec<TrainingProcess> {
+    search(is_training_cmd).1
+}
+
+/// Processes whose command line passes `wanted`: how many there are, and the
+/// root of each process tree they form.
+fn search(wanted: impl Fn(&str) -> bool) -> (usize, Vec<TrainingProcess>) {
+    let table = proc_tree::process_table();
+    let mut found = exclude_self(all_processes(&table), &table);
+    found.retain(|p| wanted(&p.command));
+    (found.len(), collapse_trees(found, &table))
 }
 
 /// Keep only candidates none of whose ancestors are also candidates, so a
 /// torchrun launcher and its ranks collapse into the launcher (calibrate
 /// follows children automatically).
-pub fn collapse_trees(cands: Vec<TrainingProcess>, table: &[(u32, u32)]) -> Vec<TrainingProcess> {
+fn collapse_trees(cands: Vec<TrainingProcess>, table: &[(u32, u32)]) -> Vec<TrainingProcess> {
     let pids: Vec<u32> = cands.iter().map(|c| c.pid).collect();
     cands
         .into_iter()
@@ -64,204 +160,57 @@ pub fn collapse_trees(cands: Vec<TrainingProcess>, table: &[(u32, u32)]) -> Vec<
 
 /// Exclude calibrate itself and its ancestors (`sudo`, the invoking shell),
 /// whose command lines contain the user's pattern.
-fn exclude_self(procs: Vec<TrainingProcess>, table: &[(u32, u32)]) -> Vec<TrainingProcess> {
+fn exclude_self(mut procs: Vec<TrainingProcess>, table: &[(u32, u32)]) -> Vec<TrainingProcess> {
     let me = std::process::id();
     let mut skip = proc_tree::ancestors_in(table, me);
     skip.push(me);
+    procs.retain(|p| !skip.contains(&p.pid));
     procs
-        .into_iter()
-        .filter(|p| !skip.contains(&p.pid))
-        .collect()
-}
-
-fn resolve_by_pattern(pattern: &str) -> anyhow::Result<u32> {
-    let re = Regex::new(pattern).map_err(|e| {
-        anyhow::anyhow!(
-            "invalid regex '{pattern}': {e}\n\
-             \n\
-             Examples of valid patterns:\n\
-               --process-name \"train\\.py\"\n\
-               --process-name \"torch|lightning\"\n\
-               --process-name \"minerva\""
-        )
-    })?;
-    let table = proc_tree::process_table();
-    let matches: Vec<TrainingProcess> = exclude_self(all_processes(&table), &table)
-        .into_iter()
-        .filter(|p| re.is_match(&p.command))
-        .collect();
-    let n_raw = matches.len();
-    let candidates = collapse_trees(matches, &table);
-
-    match candidates.len() {
-        0 => anyhow::bail!(
-            "no running process matches the pattern '{pattern}'.\n\
-             \n\
-             Check currently visible processes with:\n\
-               ps aux | grep python\n\
-             Or use --auto to scan for training jobs automatically."
-        ),
-        1 => {
-            if n_raw > 1 {
-                eprintln!(
-                    "[calibrate] {n_raw} matching processes belong to one tree — attaching to its \
-                     root (children are included):\n  {}",
-                    candidates[0]
-                );
-            }
-            Ok(candidates[0].pid)
-        }
-        _ => {
-            let list = candidates
-                .iter()
-                .map(|p| format!("  {p}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            anyhow::bail!(
-                "{} unrelated processes match '{pattern}' — be more specific:\n\n\
-                 {list}\n\n\
-                 Use --pid <N> to attach to a specific one, or refine your pattern.",
-                candidates.len()
-            )
-        }
-    }
-}
-
-fn resolve_auto() -> anyhow::Result<u32> {
-    let table = proc_tree::process_table();
-    let found: Vec<TrainingProcess> = exclude_self(all_processes(&table), &table)
-        .into_iter()
-        .filter(|p| is_training_cmd(&p.command))
-        .collect();
-    let candidates = collapse_trees(found, &table);
-
-    match candidates.len() {
-        0 => anyhow::bail!(
-            "no active training processes detected.\n\
-             \n\
-             calibrate looks for Python processes and launchers (torchrun, accelerate,\n\
-             deepspeed) that use torch, tensorflow, jax, keras or lightning, or whose\n\
-             command line contains 'train', 'finetune' or 'pretrain'.\n\
-             \n\
-             If your process is running, try:\n\
-               calibrate watch --process-name \"<script_name>\"\n\
-               calibrate watch --pid $(pgrep -f train.py)"
-        ),
-        1 => {
-            eprintln!(
-                "[calibrate] Auto-detected training process:\n  {}",
-                candidates[0]
-            );
-            Ok(candidates[0].pid)
-        }
-        _ => {
-            use std::io::IsTerminal;
-            if !std::io::stdin().is_terminal() {
-                let list = candidates
-                    .iter()
-                    .map(|p| format!("  {p}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                anyhow::bail!(
-                    "{} training processes found and stdin is not a terminal, so no menu \
-                     can be shown:\n\n{list}\n\nUse --pid <N>.",
-                    candidates.len()
-                );
-            }
-            eprintln!("[calibrate] Multiple training processes found. Select one:\n");
-            for (i, p) in candidates.iter().enumerate() {
-                eprintln!("  [{:>2}]  {p}", i + 1);
-            }
-            eprintln!();
-            eprint!("Enter number [1-{}]: ", candidates.len());
-            let mut input = String::new();
-            std::io::stdin()
-                .read_line(&mut input)
-                .map_err(|e| anyhow::anyhow!("failed to read selection: {e}"))?;
-            let choice: usize = input.trim().parse().map_err(|_| {
-                anyhow::anyhow!(
-                    "invalid selection '{}' — expected a number between 1 and {}",
-                    input.trim(),
-                    candidates.len()
-                )
-            })?;
-            if choice < 1 || choice > candidates.len() {
-                anyhow::bail!(
-                    "selection {choice} is out of range (1–{})",
-                    candidates.len()
-                );
-            }
-            Ok(candidates[choice - 1].pid)
-        }
-    }
-}
-
-/// Training-like processes, one per process tree (for `diagnose`).
-pub fn training_processes() -> Vec<TrainingProcess> {
-    let table = proc_tree::process_table();
-    let found = exclude_self(all_processes(&table), &table)
-        .into_iter()
-        .filter(|p| is_training_cmd(&p.command))
-        .collect();
-    collapse_trees(found, &table)
 }
 
 /// All visible processes with their full command lines.
+#[cfg(target_os = "linux")]
 fn all_processes(table: &[(u32, u32)]) -> Vec<TrainingProcess> {
-    let ppid_of = |pid: u32| {
-        table
-            .iter()
-            .find(|(p, _)| *p == pid)
-            .map(|(_, pp)| *pp)
-            .unwrap_or(0)
-    };
-    let mut results = Vec::new();
-
-    #[cfg(target_os = "linux")]
-    for &(pid, ppid) in table {
-        if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-            let cmd = bytes
+    table
+        .iter()
+        .filter_map(|&(pid, _)| {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let args: Vec<_> = cmdline
                 .split(|&b| b == 0)
                 .filter(|s| !s.is_empty())
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if !cmd.is_empty() {
-                results.push(TrainingProcess {
-                    pid,
-                    ppid,
-                    command: cmd,
-                });
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        use std::process::Command;
-        if let Ok(out) = Command::new("ps").args(["-axo", "pid=,command="]).output() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let trimmed = line.trim_start();
-                let Some((pid_str, cmd)) = trimmed.split_once(' ') else {
-                    continue;
-                };
-                if let Ok(pid) = pid_str.parse::<u32>() {
-                    results.push(TrainingProcess {
-                        pid,
-                        ppid: ppid_of(pid),
-                        command: cmd.trim().to_string(),
-                    });
-                }
-            }
-        }
-    }
-
-    let _ = ppid_of;
-    results
+                .map(String::from_utf8_lossy)
+                .collect();
+            (!args.is_empty()).then(|| TrainingProcess {
+                pid,
+                command: args.join(" "),
+            })
+        })
+        .collect()
 }
 
-/// Returns true if `cmd` looks like a training job.
-pub fn is_training_cmd(cmd: &str) -> bool {
+/// All visible processes with their full command lines.
+#[cfg(not(target_os = "linux"))]
+fn all_processes(_table: &[(u32, u32)]) -> Vec<TrainingProcess> {
+    let ps = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output();
+    let Ok(ps) = ps else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, command) = line.trim_start().split_once(' ')?;
+            Some(TrainingProcess {
+                pid: pid.parse().ok()?,
+                command: command.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Whether `cmd` looks like a training job.
+fn is_training_cmd(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
     let launcher = [
         "torchrun",
@@ -286,15 +235,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_pid_returns_given_pid_directly() {
-        assert_eq!(resolve_pid(Some(42), None, false).unwrap(), 42);
-    }
-
-    #[test]
     fn invalid_regex_gives_actionable_error() {
-        let msg = resolve_pid(None, Some("[invalid"), false)
-            .unwrap_err()
-            .to_string();
+        let msg = by_pattern("[invalid").unwrap_err().to_string();
         assert!(msg.contains("invalid regex"), "{msg}");
         assert!(msg.contains("Examples"), "{msg}");
     }
@@ -305,7 +247,6 @@ mod tests {
         let cmd = format!("{}日本語のパス/train.py", "a".repeat(79));
         let p = TrainingProcess {
             pid: 1,
-            ppid: 0,
             command: cmd,
         };
         let shown = p.to_string();
@@ -317,15 +258,14 @@ mod tests {
     #[test]
     fn launcher_and_ranks_collapse_to_launcher() {
         let table = vec![(1, 0), (100, 1), (101, 100), (102, 100), (300, 1)];
-        let mk = |pid, ppid| TrainingProcess {
+        let mk = |pid| TrainingProcess {
             pid,
-            ppid,
             command: "python train.py".into(),
         };
-        let out = collapse_trees(vec![mk(100, 1), mk(101, 100), mk(102, 100)], &table);
+        let out = collapse_trees(vec![mk(100), mk(101), mk(102)], &table);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].pid, 100);
-        let out = collapse_trees(vec![mk(101, 100), mk(300, 1)], &table);
+        let out = collapse_trees(vec![mk(101), mk(300)], &table);
         assert_eq!(out.len(), 2, "unrelated jobs stay separate");
     }
 
@@ -335,7 +275,6 @@ mod tests {
         let me = std::process::id();
         let procs = vec![TrainingProcess {
             pid: me,
-            ppid: 0,
             command: "calibrate watch --process-name train".into(),
         }];
         assert!(exclude_self(procs, &table).is_empty());

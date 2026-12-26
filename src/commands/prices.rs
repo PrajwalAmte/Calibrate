@@ -1,3 +1,5 @@
+//! `calibrate prices`.
+
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 

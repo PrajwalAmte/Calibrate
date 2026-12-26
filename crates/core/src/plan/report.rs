@@ -3,12 +3,11 @@
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-use super::duration::estimator as dur;
 use super::model::ModelSpec;
-use super::vram::estimator as vram;
+use super::vram::{self, GpuRuntime};
 use super::{
-    Availability, AvailabilityStatus, GpuListing, ListingFlag, PlanRecommendation, PlanReport,
-    RankedListing, SkippedProvider, TrainingSetup, WorkloadSummary, PLAN_SCHEMA_VERSION,
+    duration, Availability, GpuListing, ListingFlag, PlanRecommendation, PlanReport, RankedListing,
+    SkippedProvider, TrainingSetup, WorkloadSummary, PLAN_SCHEMA_VERSION,
 };
 use crate::gpu_specs::SpecDb;
 
@@ -43,7 +42,7 @@ pub struct PlanParams {
     pub generated_at: String,
 }
 
-/// Pure planning pipeline (no I/O) — everything downstream of data fetching.
+/// Match a workload against the listings.
 pub fn build_report(
     spec: &ModelSpec,
     setup: &TrainingSetup,
@@ -57,23 +56,19 @@ pub fn build_report(
     let apple_only = !listings.is_empty()
         && listings
             .iter()
-            .all(|l| vram::GpuRuntime::for_gpu(&l.gpu_model) == vram::GpuRuntime::AppleMetal);
-    let single = vram::estimate_for(
-        spec,
-        setup,
-        1,
-        if apple_only {
-            vram::GpuRuntime::AppleMetal
-        } else {
-            vram::GpuRuntime::Cuda
-        },
-    );
-    let utilization = p.utilization.unwrap_or(dur::DEFAULT_UTILIZATION);
+            .all(|l| GpuRuntime::for_gpu(&l.gpu_model) == GpuRuntime::AppleMetal);
+    let runtime = if apple_only {
+        GpuRuntime::AppleMetal
+    } else {
+        GpuRuntime::Cuda
+    };
+    let single = vram::estimate(spec, setup, 1, runtime);
+    let utilization = p.utilization.unwrap_or(duration::DEFAULT_UTILIZATION);
     let total_tokens = p
         .dataset_rows
-        .map(|r| dur::total_tokens(r, setup.seq_len, p.epochs));
+        .map(|rows| duration::total_tokens(rows, setup.seq_len, p.epochs));
     let total_flops =
-        total_tokens.map(|t| t * dur::flops_per_token(spec, setup.method, setup.seq_len));
+        total_tokens.map(|t| t * duration::flops_per_token(spec, setup.method, setup.seq_len));
 
     let mut assumptions = vec![
         format!(
@@ -97,19 +92,12 @@ pub fn build_report(
 
     let mut ranked = Vec::new();
     let mut too_small = 0usize;
-    for l in listings {
-        let launchable = l.availability == AvailabilityStatus::Available
-            && !l.flags.contains(&ListingFlag::CurrentlyUnavailable);
-        if p.availability == Availability::Now && !launchable {
+    for mut l in listings {
+        if p.availability == Availability::Now && !l.is_launchable() {
             continue;
         }
-        let need = vram::estimate_for(
-            spec,
-            setup,
-            l.gpu_count,
-            vram::GpuRuntime::for_gpu(&l.gpu_model),
-        )
-        .total_gib;
+        let runtime = GpuRuntime::for_gpu(&l.gpu_model);
+        let need = vram::estimate(spec, setup, l.gpu_count, runtime).total_gib;
         if l.vram_per_gpu_gib + 0.5 < need {
             too_small += 1;
             continue;
@@ -118,27 +106,25 @@ pub fn build_report(
             .find(&l.gpu_model)
             .map(|(s, _)| s.bf16_tflops)
             .filter(|t| *t > 0.0);
-        let duration = match (total_flops, gpu) {
-            (Some(f), Some(peak)) => {
-                dur::estimate_duration_range(f, peak, l.gpu_count, utilization)
-            }
-            _ => None,
-        };
-        let cost = duration.as_ref().map(|d| dur::cost_range(d, l.hourly_usd));
+        let duration_range = total_flops.zip(gpu).and_then(|(flops, peak)| {
+            duration::estimate_duration_range(flops, peak, l.gpu_count, utilization)
+        });
+        let cost_range = duration_range
+            .as_ref()
+            .map(|d| duration::cost_range(d, l.hourly_usd));
         let over_budget = p
             .budget
-            .zip(cost.as_ref())
+            .zip(cost_range.as_ref())
             .is_some_and(|(b, c)| c.low_usd > b);
-        let mut listing = l;
-        if gpu.is_none() && !listing.flags.contains(&ListingFlag::UnknownGpu) {
-            listing.flags.push(ListingFlag::UnknownGpu);
+        if gpu.is_none() && !l.has(ListingFlag::UnknownGpu) {
+            l.flags.push(ListingFlag::UnknownGpu);
         }
         ranked.push(RankedListing {
-            listing,
+            listing: l,
             peak_tflops_per_gpu: gpu,
             required_vram_per_gpu_gib: need,
-            duration_range: duration,
-            cost_range: cost,
+            duration_range,
+            cost_range,
             over_budget,
         });
     }
@@ -197,30 +183,17 @@ pub fn build_report(
 /// Never recommend something over budget, unavailable, or without an estimate
 /// when estimated options exist.
 fn build_recommendation(ranked: &[RankedListing]) -> Option<PlanRecommendation> {
-    let viable: Vec<&RankedListing> = ranked
-        .iter()
-        .filter(|l| l.is_launchable() && !l.over_budget)
-        .collect();
     let has_estimates = ranked.iter().any(|l| l.cost_range.is_some());
-    let pool: Vec<&RankedListing> = viable
-        .into_iter()
-        .filter(|l| !has_estimates || l.cost_range.is_some())
-        .collect();
-    let best = *pool.first()?;
-    let volatile = best.listing.flags.contains(&ListingFlag::PriceVolatile)
-        || best.listing.flags.contains(&ListingFlag::CommunityCloud);
-    let safe_alternative = if volatile {
-        let k = sort_key(best);
-        pool.iter()
-            .copied()
-            .find(|l| {
-                !l.listing.flags.contains(&ListingFlag::PriceVolatile)
-                    && !l.listing.flags.contains(&ListingFlag::CommunityCloud)
-                    && sort_key(l) <= k * 1.5
-            })
-            .cloned()
-    } else {
+    let mut pool = ranked
+        .iter()
+        .filter(|l| l.listing.is_launchable() && !l.over_budget)
+        .filter(|l| !has_estimates || l.cost_range.is_some());
+    let best = pool.next()?;
+    let safe_alternative = if best.listing.is_stable() {
         None
+    } else {
+        pool.find(|l| l.listing.is_stable() && sort_key(l) <= sort_key(best) * 1.5)
+            .cloned()
     };
     let what = best
         .cost_range
@@ -258,6 +231,7 @@ fn sort_key(l: &RankedListing) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::AvailabilityStatus;
     use super::*;
     use crate::plan::model::ParamSource;
     use crate::plan::{FinetuneMethod, OptimizerLib, QuantLevel};

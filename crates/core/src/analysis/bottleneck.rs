@@ -82,83 +82,79 @@ pub struct DetectInput<'a> {
     pub samples: usize,
 }
 
-pub struct BottleneckDetector;
+/// The first cause that applies, most important first.
+pub fn detect(i: &DetectInput) -> Bottleneck {
+    if !i.has_gpu_backend {
+        return Bottleneck::NoGpuMetrics;
+    }
+    if i.samples < 3 {
+        return Bottleneck::WarmingUp;
+    }
+    if i.gpus_in_use == 0 {
+        return Bottleneck::NoGpuActivity;
+    }
+    if i.thermal_throttle {
+        return Bottleneck::ThermalThrottle;
+    }
+    let clock_low = i.clock_pct_of_boost.is_some_and(|c| c < 90.0);
+    if i.power_cap && !i.power_cap_normal && clock_low {
+        return Bottleneck::PowerCapped;
+    }
+    if i.hw_slowdown {
+        return Bottleneck::HardwareSlowdown;
+    }
+    if i.gpu_divergence_ppt.is_some_and(|d| d > 20.0) {
+        return Bottleneck::GpuImbalance;
+    }
 
-impl BottleneckDetector {
-    pub fn detect(i: &DetectInput) -> Bottleneck {
-        if !i.has_gpu_backend {
-            return Bottleneck::NoGpuMetrics;
+    let b = i.breakdown;
+    // Data wait is a share of step time; put both on the same clock.
+    let in_steps = 1.0 - i.outside_steps_pct.unwrap_or(0.0) / 100.0;
+    let data_wait_of_wall = f64::from(b.data_wait_pct) * in_steps;
+    if i.outside_steps_pct
+        .is_some_and(|p| p > 20.0 && p > data_wait_of_wall)
+    {
+        return Bottleneck::TimeOutsideSteps;
+    }
+    let measured = b.source == BreakdownSource::Instrumented;
+    if b.source != BreakdownSource::Unavailable {
+        if b.data_wait_pct > 15.0 {
+            return Bottleneck::DataLoader;
         }
-        if i.samples < 3 {
-            return Bottleneck::WarmingUp;
+        if b.sync_stall_pct > 10.0 {
+            return Bottleneck::SyncStall;
         }
-        if i.gpus_in_use == 0 {
-            return Bottleneck::NoGpuActivity;
+        if b.memory_bound_pct > 15.0 || i.memory_bound {
+            return Bottleneck::MemoryBound;
         }
-        if i.thermal_throttle {
-            return Bottleneck::ThermalThrottle;
+        if measured && i.busy_pct.is_some_and(|p| p < 50.0) {
+            return Bottleneck::IdleInSteps;
         }
-        let clock_low = i.clock_pct_of_boost.is_some_and(|c| c < 90.0);
-        if i.power_cap && !i.power_cap_normal && clock_low {
-            return Bottleneck::PowerCapped;
+        if b.optimizer_pct > 20.0 {
+            return Bottleneck::OptimizerHeavy;
         }
-        if i.hw_slowdown {
-            return Bottleneck::HardwareSlowdown;
-        }
-        if i.gpu_divergence_ppt.is_some_and(|d| d > 20.0) {
-            return Bottleneck::GpuImbalance;
-        }
+    }
 
-        let b = i.breakdown;
-        // Data wait is a share of step time; put both on the same clock.
-        let in_steps = 1.0 - i.outside_steps_pct.unwrap_or(0.0) / 100.0;
-        let data_wait_of_wall = f64::from(b.data_wait_pct) * in_steps;
-        if i.outside_steps_pct
-            .is_some_and(|p| p > 20.0 && p > data_wait_of_wall)
-        {
-            return Bottleneck::TimeOutsideSteps;
-        }
-        let measured = b.source == BreakdownSource::Instrumented;
-        if b.source != BreakdownSource::Unavailable {
-            if b.data_wait_pct > 15.0 {
-                return Bottleneck::DataLoader;
-            }
-            if b.sync_stall_pct > 10.0 {
-                return Bottleneck::SyncStall;
-            }
-            if b.memory_bound_pct > 15.0 || i.memory_bound {
-                return Bottleneck::MemoryBound;
-            }
-            if measured && i.busy_pct.is_some_and(|p| p < 50.0) {
-                return Bottleneck::IdleInSteps;
-            }
-            if b.optimizer_pct > 20.0 {
-                return Bottleneck::OptimizerHeavy;
-            }
-        }
+    let busy = i.busy_pct.unwrap_or(0.0);
+    if busy > 50.0
+        && i.clock_pct_of_boost.is_some_and(|c| c < 85.0)
+        && !i.power_cap
+        && !i.hw_slowdown
+    {
+        return Bottleneck::ClockUnderspeed;
+    }
+    // The clock held up, so this costs less than the causes above.
+    if i.power_limit_lowered {
+        return Bottleneck::PowerCapped;
+    }
+    if i.steps_erratic {
+        return Bottleneck::ErraticSteps;
+    }
 
-        let busy = i.busy_pct.unwrap_or(0.0);
-        if busy > 50.0
-            && i.clock_pct_of_boost.is_some_and(|c| c < 85.0)
-            && !i.power_cap
-            && !i.hw_slowdown
-        {
-            return Bottleneck::ClockUnderspeed;
-        }
-        // The clock held up, so this costs less than the causes above.
-        if i.power_limit_lowered {
-            return Bottleneck::PowerCapped;
-        }
-        if i.steps_erratic {
-            return Bottleneck::ErraticSteps;
-        }
-
-        match i.mfu.mfu_pct {
-            Some(m) if m < i.target_mfu => Bottleneck::BelowTargetMfu,
-            Some(_) if i.mfu.upper_bound => Bottleneck::Unverified,
-            Some(_) => Bottleneck::None,
-            None => Bottleneck::Unverified,
-        }
+    match i.mfu.mfu_pct {
+        Some(m) if m < i.target_mfu => Bottleneck::BelowTargetMfu,
+        Some(_) if !i.mfu.upper_bound => Bottleneck::None,
+        _ => Bottleneck::Unverified,
     }
 }
 
@@ -222,9 +218,9 @@ mod tests {
         let (m, b) = (mfu(42.0, false), bd(0.0, 0.0, 0.0));
         let mut i = input(&m, &b);
         i.gpu_divergence_ppt = Some(35.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::GpuImbalance);
+        assert_eq!(detect(&i), Bottleneck::GpuImbalance);
         i.gpu_divergence_ppt = Some(5.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::BelowTargetMfu);
+        assert_eq!(detect(&i), Bottleneck::BelowTargetMfu);
     }
 
     #[test]
@@ -232,7 +228,7 @@ mod tests {
         let (m, b) = (MfuEstimate::unavailable(), TimeBreakdown::unavailable());
         let mut i = input(&m, &b);
         i.has_gpu_backend = false;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::NoGpuMetrics);
+        assert_eq!(detect(&i), Bottleneck::NoGpuMetrics);
     }
 
     #[test]
@@ -240,7 +236,7 @@ mod tests {
         let (m, b) = (MfuEstimate::unavailable(), TimeBreakdown::unavailable());
         let mut i = input(&m, &b);
         i.gpus_in_use = 0;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::NoGpuActivity);
+        assert_eq!(detect(&i), Bottleneck::NoGpuActivity);
     }
 
     #[test]
@@ -248,7 +244,7 @@ mod tests {
         let (m, b) = (mfu(20.0, false), bd(40.0, 0.0, 0.0));
         let mut i = input(&m, &b);
         i.thermal_throttle = true;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::ThermalThrottle);
+        assert_eq!(detect(&i), Bottleneck::ThermalThrottle);
     }
 
     #[test]
@@ -256,9 +252,9 @@ mod tests {
         let (m, b) = (mfu(60.0, false), bd(0.0, 0.0, 0.0));
         let mut i = input(&m, &b);
         i.power_cap = true;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::None);
+        assert_eq!(detect(&i), Bottleneck::None);
         i.clock_pct_of_boost = Some(80.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::PowerCapped);
+        assert_eq!(detect(&i), Bottleneck::PowerCapped);
     }
 
     #[test]
@@ -268,7 +264,7 @@ mod tests {
         i.power_cap = true;
         i.power_cap_normal = true;
         i.clock_pct_of_boost = Some(74.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::None);
+        assert_eq!(detect(&i), Bottleneck::None);
     }
 
     #[test]
@@ -278,33 +274,24 @@ mod tests {
         i.power_cap = true;
         i.power_limit_lowered = true;
         i.clock_pct_of_boost = Some(99.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::DataLoader);
+        assert_eq!(detect(&i), Bottleneck::DataLoader);
         let calm = bd(0.0, 0.0, 0.0);
         i.breakdown = &calm;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::PowerCapped);
+        assert_eq!(detect(&i), Bottleneck::PowerCapped);
         i.breakdown = &wait;
         i.clock_pct_of_boost = Some(43.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::PowerCapped);
+        assert_eq!(detect(&i), Bottleneck::PowerCapped);
     }
 
     #[test]
     fn breakdown_driven_bottlenecks() {
         let m = mfu(30.0, false);
         let b = bd(20.0, 0.0, 0.0);
-        assert_eq!(
-            BottleneckDetector::detect(&input(&m, &b)),
-            Bottleneck::DataLoader
-        );
+        assert_eq!(detect(&input(&m, &b)), Bottleneck::DataLoader);
         let b = bd(0.0, 12.0, 0.0);
-        assert_eq!(
-            BottleneckDetector::detect(&input(&m, &b)),
-            Bottleneck::SyncStall
-        );
+        assert_eq!(detect(&input(&m, &b)), Bottleneck::SyncStall);
         let b = bd(0.0, 0.0, 20.0);
-        assert_eq!(
-            BottleneckDetector::detect(&input(&m, &b)),
-            Bottleneck::MemoryBound
-        );
+        assert_eq!(detect(&input(&m, &b)), Bottleneck::MemoryBound);
     }
 
     #[test]
@@ -314,11 +301,11 @@ mod tests {
         b.source = BreakdownSource::Instrumented;
         let mut i = input(&m, &b);
         i.memory_bound = true;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::MemoryBound);
+        assert_eq!(detect(&i), Bottleneck::MemoryBound);
         i.memory_bound = false;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::BelowTargetMfu);
+        assert_eq!(detect(&i), Bottleneck::BelowTargetMfu);
         i.busy_pct = Some(8.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::IdleInSteps);
+        assert_eq!(detect(&i), Bottleneck::IdleInSteps);
     }
 
     #[test]
@@ -328,12 +315,12 @@ mod tests {
         b.source = BreakdownSource::Instrumented;
         let mut i = input(&m, &b);
         i.outside_steps_pct = Some(80.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::TimeOutsideSteps);
+        assert_eq!(detect(&i), Bottleneck::TimeOutsideSteps);
         // 30 % of the 78 % spent in steps is more than the 22 % outside.
         i.outside_steps_pct = Some(22.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::DataLoader);
+        assert_eq!(detect(&i), Bottleneck::DataLoader);
         i.outside_steps_pct = Some(5.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::DataLoader);
+        assert_eq!(detect(&i), Bottleneck::DataLoader);
     }
 
     #[test]
@@ -341,21 +328,18 @@ mod tests {
         let (m, b) = (mfu(60.0, false), bd(0.0, 0.0, 0.0));
         let mut i = input(&m, &b);
         i.clock_pct_of_boost = Some(70.0);
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::ClockUnderspeed);
+        assert_eq!(detect(&i), Bottleneck::ClockUnderspeed);
         i.busy_pct = Some(20.0);
-        assert_ne!(BottleneckDetector::detect(&i), Bottleneck::ClockUnderspeed);
+        assert_ne!(detect(&i), Bottleneck::ClockUnderspeed);
     }
 
     #[test]
     fn upper_bound_above_target_is_unverified_not_well_optimized() {
         let (m, b) = (mfu(97.0, true), bd(0.0, 0.0, 0.0));
-        assert_eq!(
-            BottleneckDetector::detect(&input(&m, &b)),
-            Bottleneck::Unverified
-        );
+        assert_eq!(detect(&input(&m, &b)), Bottleneck::Unverified);
         let m = mfu(30.0, true);
         assert_eq!(
-            BottleneckDetector::detect(&input(&m, &b)),
+            detect(&input(&m, &b)),
             Bottleneck::BelowTargetMfu,
             "an upper bound below target proves the job is below target"
         );
@@ -364,7 +348,7 @@ mod tests {
     #[test]
     fn healthy_measured_job_is_none() {
         let (m, b) = (mfu(55.0, false), bd(2.0, 1.0, 0.0));
-        assert_eq!(BottleneckDetector::detect(&input(&m, &b)), Bottleneck::None);
+        assert_eq!(detect(&input(&m, &b)), Bottleneck::None);
     }
 
     #[test]
@@ -372,6 +356,6 @@ mod tests {
         let (m, b) = (mfu(50.0, false), bd(0.0, 0.0, 0.0));
         let mut i = input(&m, &b);
         i.target_mfu = 60.0;
-        assert_eq!(BottleneckDetector::detect(&i), Bottleneck::BelowTargetMfu);
+        assert_eq!(detect(&i), Bottleneck::BelowTargetMfu);
     }
 }

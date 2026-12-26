@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn heuristic_mostly_data_loader() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         for _ in 0..7 {
             w.push(sample(5.0, 250.0, 20.0));
         }
@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn no_cpu_data_means_unavailable_not_cuda_sync() {
         // Regression: macOS used to report CPU = 0 and therefore "100 % CUDA sync".
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         for _ in 0..10 {
             w.push(tick(0, vec![gpu(0, 2.0)], None));
         }
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn no_gpu_data_is_unavailable() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         w.push(tick(0, vec![], Some(100.0)));
         assert_eq!(infer(&w).source, BreakdownSource::Unavailable);
     }
@@ -273,23 +273,19 @@ mod tests {
     fn step(i: u64, total: f64, data: f64, compute: Option<f64>, opt: Option<f64>) -> StepEvent {
         StepEvent {
             pid: 1,
-            rank: None,
             step: i,
             t_end_ms: i,
             step_s: total,
             data_s: Some(data),
-            checkpoint_s: None,
             compute_s: compute,
             optimizer_s: opt,
-            tokens: None,
-            samples: None,
-            flops: None,
+            ..Default::default()
         }
     }
 
     #[test]
     fn instrumented_uses_real_step_timings() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         let mut t = tick(0, vec![gpu(0, 99.0)], Some(100.0));
         for i in 0..4 {
             t.steps.push(step(i, 1.0, 0.25, Some(0.6), Some(0.1)));
@@ -305,7 +301,7 @@ mod tests {
 
     #[test]
     fn instrumented_without_phase_split_attributes_rest_to_compute() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         let mut t = tick(0, vec![], None);
         for i in 0..3 {
             t.steps.push(step(i, 2.0, 0.5, None, None));
@@ -319,7 +315,7 @@ mod tests {
 
     #[test]
     fn overlapping_phase_timings_are_normalised() {
-        let mut w = TickWindow::new();
+        let mut w = TickWindow::default();
         let mut t = tick(0, vec![], None);
         for i in 0..3 {
             t.steps.push(step(i, 1.0, 0.3, Some(0.9), Some(0.2)));

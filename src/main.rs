@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
     config::init(config::Settings::resolve(file, cli.offline));
 
     match cli.command {
-        Commands::Diagnose(args) => commands::diagnose::run(args).await,
+        Commands::Diagnose => commands::diagnose::run().await,
         Commands::Watch(args) => commands::watch::run(args).await,
         Commands::Run(args) => commands::run::run(args).await,
         Commands::Report(args) => commands::report::run_report(args).await,

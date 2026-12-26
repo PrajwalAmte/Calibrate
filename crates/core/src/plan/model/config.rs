@@ -29,7 +29,7 @@ pub struct HfConfig {
 impl HfConfig {
     /// Parse tolerantly: the first present key of each alias list wins, so
     /// configs that carry several spellings of a field never fail to parse.
-    pub fn from_value(v: &serde_json::Value) -> Self {
+    fn from_value(v: &serde_json::Value) -> Self {
         let u = |keys: &[&str]| {
             keys.iter()
                 .find_map(|k| v.get(*k).and_then(|x| x.as_u64()))
@@ -69,9 +69,7 @@ impl HfConfig {
         }
         Ok(Self::from_value(&v))
     }
-}
 
-impl HfConfig {
     /// Use the nested language-model config for multimodal models.
     pub fn effective(self) -> HfConfig {
         match self.text_config {
@@ -118,7 +116,7 @@ impl HfConfig {
     }
 
     /// (total, active) parameter counts from the architecture.
-    pub fn formula_params(&self) -> (f64, f64) {
+    fn formula_params(&self) -> (f64, f64) {
         let h = self.hidden() as f64;
         let l = self.layers() as f64;
         let q = self.heads() as f64 * self.head_dim() as f64;

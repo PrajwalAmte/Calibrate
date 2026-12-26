@@ -1,13 +1,18 @@
+//! `calibrate bench`: the same model on every inference runtime installed.
+
 pub mod compare;
+mod format;
 pub mod harness;
-pub mod input;
-pub mod memory;
+mod llamacpp;
+#[cfg(target_os = "macos")]
+mod metal;
+mod python;
 pub mod runtime;
-pub mod runtimes;
-pub mod stats;
+mod stats;
 
 use serde::{Deserialize, Serialize};
 
+pub use format::ModelFormat;
 pub use stats::BenchStats;
 
 /// A single benchmarked (runtime, batch_size) combination.
@@ -16,25 +21,23 @@ pub struct BenchResult {
     pub runtime: String,
     pub batch_size: u32,
     pub stats: BenchStats,
-    /// Peak memory consumed during the measurement phase (MiB).
+    /// Peak memory of the runtime (MiB); see `memory_source`.
     pub peak_memory_mib: f64,
-    /// Memory delta above the pre-load baseline (MiB).
+    /// Same as `peak_memory_mib`, because every runtime starts from nothing.
+    /// Kept for programs that read saved reports.
     pub memory_delta_mib: f64,
-    /// Wall-clock time to load the model into this runtime (ms).
     pub load_time_ms: u64,
-    /// First warm-up iteration at which std dev of the rolling 5-sample window
-    /// dropped below 10% of the mean, indicating performance has stabilized.
+    /// Always 0. Kept for programs that read saved reports.
     pub warmup_stable_at: u32,
-    /// True when coefficient of variation of measurement samples exceeds 0.20,
-    /// indicating high system noise during this benchmark.
+    /// The latencies varied too much (`cv` over 0.20) to be trusted.
     pub flagged_unreliable: bool,
-    /// True if the runtime ran out of memory at this batch size.
+    /// The runtime ran out of memory at this batch size.
     pub oom: bool,
-    /// Kernel microbenchmark rather than model inference (never recommended).
+    /// A microbenchmark that does not run the model (never recommended).
     #[serde(default)]
     pub synthetic: bool,
-    /// Where `peak_memory_mib` came from: "device" (GPU/MPS allocator in the
-    /// runtime's process), "host_rss" (runtime process RSS), "nvml", "none".
+    /// What `peak_memory_mib` measures: "device" (the runtime's GPU allocator),
+    /// "host_rss" (the resident memory of its process) or "none" (unknown).
     #[serde(default)]
     pub memory_source: String,
 }
@@ -67,8 +70,35 @@ pub struct BenchReport {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub fn result(runtime: &str, batch_size: u32, p99_ms: f64) -> BenchResult {
+        BenchResult {
+            runtime: runtime.into(),
+            batch_size,
+            stats: BenchStats::new(vec![(p99_ms * 1e3) as u64; 100], 50.0),
+            peak_memory_mib: 512.0,
+            memory_delta_mib: 512.0,
+            load_time_ms: 300,
+            warmup_stable_at: 0,
+            flagged_unreliable: false,
+            oom: false,
+            synthetic: false,
+            memory_source: "device".into(),
+        }
+    }
+
+    pub fn report(results: Vec<BenchResult>) -> BenchReport {
+        BenchReport {
+            model_path: "model.onnx".into(),
+            optimize_for: "latency".into(),
+            results,
+            skipped: vec![],
+            recommendation: None,
+            ran_at: jiff::Timestamp::UNIX_EPOCH,
+        }
+    }
 
     fn report_json(ran_at: &str) -> String {
         format!(

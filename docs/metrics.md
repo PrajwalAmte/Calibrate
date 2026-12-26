@@ -23,11 +23,11 @@ are kept for the best source seen: when the hook's first steps arrive they
 restart, so seconds of busy-time readings at start-up never pollute measured
 MFU statistics.
 
-Instrumented MFU describes the training steps only; see
-[wall-clock time](#wall-clock-time) for the rest. Declared FLOPs above the GPUs'
-peak are impossible, so they are ignored with a warning and MFU comes from
-counters. Instrumented MFU is only as meaningful as the declared FLOPs. Counting padding
-tokens raises MFU without raising throughput — see [hook.md](hook.md#count-real-tokens-not-padding).
+Instrumented MFU covers the training steps only; see
+[wall-clock time](#wall-clock-time) for the rest. It means what the declared FLOPs
+mean: counting padding raises MFU but not throughput, see
+[hook.md](hook.md#count-real-tokens-not-padding). Declared FLOPs above the GPUs'
+peak are impossible, so they are ignored with a warning and MFU comes from counters.
 
 **Clock ratio.** Peak TFLOPS are specified at the boost clock, so activity at a
 lower clock delivers proportionally less. calibrate divides by the spec
@@ -122,21 +122,29 @@ to crashes and restarts is not included.
 
 ## Bottlenecks
 
-Checked in this order; the first match is reported with one recommendation:
+Checked in this order. The first match is reported, with one recommendation:
 
-`warming_up` → `no_gpu_metrics` → `no_gpu_activity` → `thermal_throttle` →
-`power_capped` (clock < 90 % of boost with a power cap that is not normal, see
-[power limit](#power-limit)) →
-`hardware_slowdown` → `gpu_imbalance` (busy spread > 20 ppt) →
-`time_outside_steps` (> 20 % of wall-clock time, and more than data wait) →
-`data_loader` (wait > 15 %) → `sync_stall` (> 10 %) → `memory_bound` (> 15 %, or
-on average with the hook) → `idle_in_steps` (hook only: GPU busy < 50 % although
-batches arrive on time) →
-`optimizer_heavy` (> 20 %, instrumented only) → `clock_underspeed` (busy > 50 %,
-clock < 85 % of boost, no throttle reason) → `power_capped` (lowered power limit
-in effect, clock still fine) → `erratic_steps` (see below)
-→ `below_target_mfu` → `unverified` (only a busy-time bound, and it is above
-target) → `none`.
+| | Finding | When |
+|---|---|---|
+| 1 | `no_gpu_metrics` | no GPU can be read |
+| 2 | `warming_up` | fewer than 3 samples |
+| 3 | `no_gpu_activity` | the job holds no GPU |
+| 4 | `thermal_throttle` | clocks reduced for temperature |
+| 5 | `power_capped` | clock < 90 % of boost with a power cap that is not normal, see [power limit](#power-limit) |
+| 6 | `hardware_slowdown` | the GPU signals a hardware slowdown |
+| 7 | `gpu_imbalance` | busy time differs by more than 20 points between GPUs |
+| 8 | `time_outside_steps` | > 20 % of wall-clock time, and more than data wait |
+| 9 | `data_loader` | data wait > 15 % |
+| 10 | `sync_stall` | GPU and CPU both idle > 10 % |
+| 11 | `memory_bound` | > 15 %, or on average with the hook |
+| 12 | `idle_in_steps` | hook only: GPU busy < 50 % although batches arrive on time |
+| 13 | `optimizer_heavy` | hook only: optimizer > 20 % |
+| 14 | `clock_underspeed` | busy > 50 %, clock < 85 % of boost, no throttle reason |
+| 15 | `power_capped` | a lowered power limit is in effect, clock still fine |
+| 16 | `erratic_steps` | see [other signals](#other-signals) |
+| 17 | `below_target_mfu` | MFU below the [target](#target-mfu) |
+| 18 | `unverified` | only a busy-time bound, and it is above the target |
+| 19 | `none` | |
 
 Expected MFU gains are only quoted where they follow from measurement: removing
 a measured input-pipeline wait of fraction *w* raises throughput by 1/(1−*w*).

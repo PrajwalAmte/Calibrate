@@ -1,17 +1,19 @@
-pub mod bench_markdown;
-pub mod bench_terminal;
+pub mod bench;
 pub mod json;
-pub mod plan_json;
-pub mod plan_terminal;
+pub mod plan;
 pub mod summary;
 pub mod terminal;
 
 use crate::session::state::SessionSnapshot;
 
-/// Port: anything that can render a live `SessionSnapshot` to the user.
+/// Shows a live session to the user.
 pub trait OutputRenderer: Send {
-    /// Render or update the display with the latest snapshot.
+    /// A new snapshot.
     fn render(&mut self, snapshot: &SessionSnapshot);
+
+    /// Nothing new for a moment: draw the last snapshot again if the display
+    /// can change in between, e.g. when its window is resized.
+    fn refresh(&mut self, _snapshot: &SessionSnapshot) {}
 
     /// Called once when the session ends; print a final summary.
     fn finish(&mut self, snapshot: Option<&SessionSnapshot>);

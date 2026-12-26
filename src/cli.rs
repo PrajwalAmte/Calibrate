@@ -3,6 +3,10 @@ use std::path::PathBuf;
 pub use calibrate_core::plan::{Availability, FinetuneMethod, OptimizerLib, QuantLevel};
 use clap::{Parser, Subcommand};
 
+const GLOBAL: &str = "Global options";
+const TARGET: &str = "Target (exactly one)";
+const EXPORT: &str = "Recording and exporting";
+
 /// GPU training efficiency analyzer.
 ///
 /// Attach to a running training job and see how efficiently it uses the GPU,
@@ -16,20 +20,19 @@ use clap::{Parser, Subcommand};
     arg_required_else_help = true,
 )]
 pub struct Cli {
-    /// Path to a TOML config file. Defaults to `$CALIBRATE_CONFIG`, then
-    /// `~/.config/calibrate/config.toml` (Linux) or the platform equivalent.
-    #[arg(long, global = true, value_name = "FILE", env = "CALIBRATE_CONFIG")]
+    /// Config file. Default: `calibrate/config.toml` in the user's config directory.
+    #[arg(long, global = true, value_name = "FILE", env = "CALIBRATE_CONFIG",
+          help_heading = GLOBAL)]
     pub config: Option<PathBuf>,
 
-    /// Never make network requests (air-gapped clusters). Uses the built-in GPU
-    /// spec database and requires `--prices-file` / `--params-b` for `plan`.
-    #[arg(long, global = true, env = "CALIBRATE_OFFLINE",
+    /// Never make network requests.
+    #[arg(long, global = true, env = "CALIBRATE_OFFLINE", help_heading = GLOBAL,
           action = clap::ArgAction::SetTrue,
           value_parser = clap::builder::BoolishValueParser::new())]
     pub offline: bool,
 
-    /// Diagnostic log format written to stderr.
-    #[arg(long, global = true, value_enum, default_value = "text")]
+    /// Format of log messages, which go to stderr.
+    #[arg(long, global = true, value_enum, default_value = "text", help_heading = GLOBAL)]
     pub log_format: LogFormat,
 
     #[command(subcommand)]
@@ -44,14 +47,6 @@ pub enum LogFormat {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Check that all calibrate dependencies are installed and working correctly.
-    ///
-    /// Inspects the NVIDIA driver stack (nvidia-smi, NVML library, /dev/nvidiactl,
-    /// GPM/DCGM profiling support), or the Apple IOKit GPU service on macOS, and
-    /// prints a pass/fail report with remediation steps for every failed check.
-    Diagnose(DiagnoseArgs),
-    /// Attach to a training process (or a set of GPUs) and analyze efficiency live.
-    Watch(WatchArgs),
     /// Start a training command and measure it, with no code changes.
     ///
     /// PyTorch scripts are instrumented automatically for measured step times
@@ -59,31 +54,35 @@ pub enum Commands {
     /// keeps its terminal, calibrate prints a summary when it ends, and the
     /// job's exit code is passed through.
     Run(RunArgs),
+    /// Measure a job that is already running, or whole GPUs.
+    Watch(WatchArgs),
     /// Turn a recorded session into a self-contained HTML report.
     Report(ReportArgs),
     /// Compare two recorded sessions, and optionally fail on a slowdown.
     Compare(CompareArgs),
-    /// Verify the collector pipeline: print raw samples as JSON to stdout.
-    Probe(ProbeArgs),
-    /// Benchmark a model file across multiple inference runtimes.
+    /// Estimate the memory, time and cost of a fine-tuning run on cloud GPUs.
     ///
-    /// Measures p50/p95/p99 latency, throughput, and memory for each
-    /// (runtime, batch size) combination and recommends the best configuration.
-    Bench(BenchArgs),
-    /// Estimate VRAM requirements and compare GPU pricing across cloud providers.
-    ///
-    /// Resolves the model's parameter count, estimates per-GPU VRAM for the given
-    /// fine-tuning method, fetches pricing from RunPod, Lambda and Vast.ai (or a
-    /// local prices file), and recommends the cheapest GPU that fits.
+    /// Recommends the cheapest GPU that fits, at current prices from RunPod,
+    /// Lambda and Vast.ai or at your own (`--prices-file`).
     Plan(PlanArgs),
     /// Save current cloud GPU prices to a file for `plan --prices-file`.
     Prices(PricesArgs),
+    /// Compare the speed and memory of inference runtimes on one model.
+    ///
+    /// Measures latency (p50, p95, p99), throughput and peak memory for each
+    /// runtime and batch size, and recommends one.
+    Bench(BenchArgs),
+    /// Check drivers, profiling support, process access, config and network.
+    ///
+    /// Every failed check comes with the steps to fix it.
+    Diagnose,
+    /// Print raw samples as JSON, to check collection on a new machine.
+    Probe(ProbeArgs),
 }
 
-/// Arguments accepted by `calibrate prices`.
 #[derive(Debug, clap::Args)]
 pub struct PricesArgs {
-    /// Restrict to specific providers (comma-separated: runpod, lambda, vastai).
+    /// Providers to ask, comma-separated: runpod, lambda, vastai. Default: all.
     #[arg(long, value_name = "PROVIDERS", value_delimiter = ',')]
     pub providers: Option<Vec<String>>,
 
@@ -92,55 +91,36 @@ pub struct PricesArgs {
     pub output: Option<PathBuf>,
 }
 
-/// Arguments accepted by `calibrate diagnose`.
-#[derive(Debug, clap::Args)]
-pub struct DiagnoseArgs {}
-
-/// Parse a sampling interval, rejecting values that would spin or overflow.
-fn parse_interval(s: &str) -> Result<f64, String> {
-    let v: f64 = s
-        .parse()
-        .map_err(|_| format!("'{s}' is not a number of seconds"))?;
-    if !v.is_finite() || !(0.1..=3600.0).contains(&v) {
-        return Err(format!(
-            "interval must be between 0.1 and 3600 seconds (got {s})"
-        ));
-    }
-    Ok(v)
+/// Parse a finite number that passes `ok`; `rule` tells the user what does.
+fn number(s: &str, rule: &str, ok: impl Fn(f64) -> bool) -> Result<f64, String> {
+    s.parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite() && ok(*v))
+        .ok_or_else(|| format!("must be {rule}"))
 }
 
-fn parse_positive_f64(s: &str) -> Result<f64, String> {
-    let v: f64 = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
-    if !v.is_finite() || v <= 0.0 {
-        return Err(format!("value must be a positive number (got {s})"));
-    }
-    Ok(v)
+fn interval(s: &str) -> Result<f64, String> {
+    number(s, "between 0.1 and 3600 seconds", |v| {
+        (0.1..=3600.0).contains(&v)
+    })
 }
 
-fn parse_non_negative_f64(s: &str) -> Result<f64, String> {
-    let v: f64 = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
-    if !v.is_finite() || v < 0.0 {
-        return Err(format!("value must be zero or positive (got {s})"));
-    }
-    Ok(v)
+fn positive(s: &str) -> Result<f64, String> {
+    number(s, "a number above 0", |v| v > 0.0)
 }
 
-fn parse_ratio(s: &str) -> Result<f64, String> {
-    let v: f64 = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
-    if !v.is_finite() || v <= 0.0 || v > 1.0 {
-        return Err(format!(
-            "value must be a fraction in (0, 1], e.g. 0.38 for 38% (got {s})"
-        ));
-    }
-    Ok(v)
+fn non_negative(s: &str) -> Result<f64, String> {
+    number(s, "0 or more", |v| v >= 0.0)
 }
 
-fn parse_target_pct(s: &str) -> Result<f32, String> {
-    let v: f32 = s.parse().map_err(|_| format!("'{s}' is not a number"))?;
-    if !v.is_finite() || v <= 0.0 || v > 100.0 {
-        return Err(format!("target must be a percentage in (0, 100] (got {s})"));
-    }
-    Ok(v)
+fn fraction(s: &str) -> Result<f64, String> {
+    number(s, "above 0 and at most 1, e.g. 0.38 for 38%", |v| {
+        v > 0.0 && v <= 1.0
+    })
+}
+
+fn percentage(s: &str) -> Result<f32, String> {
+    number(s, "above 0 and at most 100", |v| v > 0.0 && v <= 100.0).map(|v| v as f32)
 }
 
 /// `--gpus all` or `--gpus 0,1,3`.
@@ -150,7 +130,7 @@ pub enum GpuSelection {
     Indices(Vec<u32>),
 }
 
-fn parse_gpu_selection(s: &str) -> Result<GpuSelection, String> {
+fn gpu_selection(s: &str) -> Result<GpuSelection, String> {
     if s.eq_ignore_ascii_case("all") {
         return Ok(GpuSelection::All);
     }
@@ -169,7 +149,7 @@ fn parse_gpu_selection(s: &str) -> Result<GpuSelection, String> {
     Ok(GpuSelection::Indices(out))
 }
 
-fn parse_header(s: &str) -> Result<(String, String), String> {
+fn header(s: &str) -> Result<(String, String), String> {
     let (k, v) = s
         .split_once('=')
         .ok_or_else(|| format!("header must be KEY=VALUE (got '{s}')"))?;
@@ -180,35 +160,30 @@ fn parse_header(s: &str) -> Result<(String, String), String> {
     Ok((k.to_string(), v.trim().to_string()))
 }
 
-/// Arguments accepted by `calibrate probe`.
 #[derive(Debug, clap::Args)]
 #[command(group(clap::ArgGroup::new("probe_target").required(true).args(["pid", "gpus"])))]
 pub struct ProbeArgs {
-    /// Process ID of the running GPU job to probe.
+    /// Process ID of the job.
     #[arg(short, long, value_name = "PID")]
     pub pid: Option<u32>,
 
-    /// Probe GPUs directly instead of a process (`all` or e.g. `0,1`).
-    #[arg(long, value_name = "all|INDICES", value_parser = parse_gpu_selection)]
+    /// GPUs instead of a process: `all`, or indices such as `0,1`.
+    #[arg(long, value_name = "all|INDICES", value_parser = gpu_selection)]
     pub gpus: Option<GpuSelection>,
 
-    /// Number of sample ticks to collect before exiting.
+    /// Number of samples to print.
     #[arg(short = 'n', long, value_name = "COUNT", default_value = "5")]
     pub count: u32,
 
-    /// Sampling interval in seconds (0.1 – 3600).
-    #[arg(short, long, value_name = "SECS", default_value = "2", value_parser = parse_interval)]
+    /// Seconds between samples (0.1 to 3600).
+    #[arg(short, long, value_name = "SECS", default_value = "2", value_parser = interval)]
     pub interval: f64,
 
-    /// Which GPU profiling source to use (Linux/NVIDIA).
+    /// Where GPU utilization comes from (NVIDIA only).
     #[arg(long, value_enum, default_value = "auto")]
     pub metrics_source: MetricsSource,
 }
 
-/// Arguments accepted by `calibrate watch`.
-///
-/// Exactly one target is required: `--pid`, `--process-name`, `--auto`,
-/// `--gpus`, or `--replay`. All other options combine freely with any target.
 #[derive(Debug, clap::Args)]
 #[command(group(
     clap::ArgGroup::new("target")
@@ -217,98 +192,98 @@ pub struct ProbeArgs {
         .args(["pid", "process_name", "auto", "gpus", "replay"])
 ))]
 pub struct WatchArgs {
-    /// Process ID of the running training job (its child processes, e.g.
-    /// DataLoader workers and torchrun ranks, are included automatically).
-    #[arg(short, long, value_name = "PID")]
+    /// Process ID of the job. Its child processes are included.
+    #[arg(short, long, value_name = "PID", help_heading = TARGET)]
     pub pid: Option<u32>,
 
-    /// Attach by process name (regex match against the full command line).
+    /// Regular expression to find in the job's command line.
     ///
-    /// If several processes match and one is the parent of the others (e.g. a
-    /// torchrun launcher and its ranks), the parent is chosen. Otherwise the
-    /// matches are listed and calibrate exits.
-    #[arg(short = 'n', long, value_name = "PATTERN")]
+    /// When it matches a launcher such as torchrun and its ranks, the launcher
+    /// is watched. When it matches unrelated processes, they are listed and
+    /// calibrate exits.
+    #[arg(short = 'n', long, value_name = "REGEX", help_heading = TARGET)]
     pub process_name: Option<String>,
 
-    /// Auto-discover training processes; shows a numbered menu if more than one.
-    #[arg(short = 'a', long)]
+    /// Find training jobs; asks which one if there are several.
+    #[arg(short = 'a', long, help_heading = TARGET)]
     pub auto: bool,
 
-    /// Monitor GPUs directly with no target process (`all` or e.g. `0,1`).
+    /// Whole GPUs, with no process: `all`, or indices such as `0,1`.
     ///
-    /// Device-level mode for node agents (Kubernetes DaemonSet) and for
-    /// containers where NVML cannot map process IDs.
-    #[arg(long, value_name = "all|INDICES", value_parser = parse_gpu_selection)]
+    /// For node agents, and for containers that cannot see the job's process ID.
+    #[arg(long, value_name = "all|INDICES", value_parser = gpu_selection, help_heading = TARGET)]
     pub gpus: Option<GpuSelection>,
 
-    /// Replay a trace recorded with `--record-raw` instead of live collection.
-    #[arg(long, value_name = "FILE")]
+    /// A trace recorded with `--record-raw`.
+    #[arg(long, value_name = "FILE", help_heading = TARGET)]
     pub replay: Option<PathBuf>,
 
-    /// Replay speed multiplier (0 = as fast as possible, 1 = original timing).
-    #[arg(long, value_name = "X", value_parser = parse_non_negative_f64,
+    /// Speed of `--replay`: 1 is the original one, 0 (the default) as fast as possible.
+    #[arg(long, value_name = "X", value_parser = non_negative,
           conflicts_with_all = ["pid", "process_name", "auto", "gpus"])]
     pub replay_speed: Option<f64>,
 
-    /// Only watch the target PID itself, not its descendants.
+    /// Leave out the job's child processes.
     #[arg(long)]
     pub no_children: bool,
 
-    /// Hourly GPU cost in USD (e.g. 2.49). Enables dollar-denominated waste.
-    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
-    pub cost_per_hour: Option<f64>,
-
-    /// Sampling interval in seconds (0.1 – 3600). Default 2, or the config file value.
-    #[arg(short, long, value_name = "SECS", value_parser = parse_interval)]
-    pub interval: Option<f64>,
-
-    /// Target MFU percentage used for "below target" and waste calculations.
-    /// Default: 45, or less on GPUs that cannot reach it.
-    #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
-    pub target_mfu: Option<f32>,
-
-    /// Stop automatically after this many seconds.
-    #[arg(long, value_name = "SECS", value_parser = parse_positive_f64)]
+    /// Stop after this many seconds.
+    #[arg(long, value_name = "SECS", value_parser = positive)]
     pub duration: Option<f64>,
 
-    /// Output format on stdout.
+    /// What to write to standard output.
     #[arg(short, long, value_enum, default_value = "terminal")]
     pub output: OutputFormat,
 
-    /// Which GPU profiling source to use for utilization (Linux/NVIDIA).
-    ///
-    /// `auto` prefers NVML GPM (Hopper and newer), then DCGM (`dcgmi`), then
-    /// plain NVML kernel-busy utilization, which is only an upper bound on MFU.
+    #[command(flatten)]
+    pub monitor: MonitorArgs,
+}
+
+/// Options shared by `watch` and `run`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct MonitorArgs {
+    /// Hourly cost of the GPUs in USD, to show what unused capacity costs.
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = non_negative)]
+    pub cost_per_hour: Option<f64>,
+
+    /// Seconds between samples (0.1 to 3600). Default: 2 for `watch`, 1 for `run`.
+    #[arg(short, long, value_name = "SECS", value_parser = interval)]
+    pub interval: Option<f64>,
+
+    /// MFU to aim for, in percent. Default: 45, or less on GPUs that cannot reach it.
+    #[arg(long, value_name = "PCT", value_parser = percentage)]
+    pub target_mfu: Option<f32>,
+
+    /// Where GPU utilization comes from (NVIDIA only). Default: auto.
     #[arg(long, value_enum)]
     pub metrics_source: Option<MetricsSource>,
 
-    /// Directory where the calibrate Python hook publishes its sockets.
+    /// Directory of the training hook's sockets. Default: `/tmp`.
     #[arg(long, value_name = "DIR", env = "CALIBRATE_HOOK_DIR")]
     pub hook_dir: Option<PathBuf>,
 
-    /// Append every snapshot as JSON Lines to this file.
-    #[arg(long, value_name = "FILE")]
+    /// Write the analysis to this file, for `report` and `compare`.
+    #[arg(long, value_name = "FILE", help_heading = EXPORT)]
     pub record: Option<PathBuf>,
 
-    /// Append every raw sample tick as JSON Lines (replayable with `--replay`).
-    #[arg(long, value_name = "FILE")]
+    /// Write the raw samples to this file, for `watch --replay`.
+    #[arg(long, value_name = "FILE", help_heading = EXPORT)]
     pub record_raw: Option<PathBuf>,
 
-    /// Serve Prometheus metrics on this address (e.g. `0.0.0.0:9400`).
-    #[arg(long, value_name = "ADDR")]
+    /// Serve Prometheus metrics on this address, e.g. `0.0.0.0:9400`.
+    #[arg(long, value_name = "ADDR", help_heading = EXPORT)]
     pub prometheus_listen: Option<String>,
 
-    /// Push metrics to an OpenTelemetry collector over OTLP/HTTP
-    /// (e.g. `http://otel-collector:4318`).
-    #[arg(long, value_name = "URL")]
+    /// Push metrics to an OpenTelemetry collector, e.g. `http://otel-collector:4318`.
+    #[arg(long, value_name = "URL", help_heading = EXPORT)]
     pub otlp_endpoint: Option<String>,
 
-    /// Extra header for OTLP requests, e.g. `Authorization=Bearer abc` (repeatable).
-    #[arg(long = "otlp-header", value_name = "KEY=VALUE", value_parser = parse_header)]
+    /// Header to send to the collector, e.g. `Authorization=Bearer abc` (repeatable).
+    #[arg(long = "otlp-header", value_name = "KEY=VALUE", value_parser = header,
+          help_heading = EXPORT)]
     pub otlp_headers: Vec<(String, String)>,
 }
 
-/// Arguments accepted by `calibrate run`.
 #[derive(Debug, clap::Args)]
 pub struct RunArgs {
     /// The training command, after `--`.
@@ -319,69 +294,29 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_hook: bool,
 
-    /// `phases` also times compute and optimizer separately, at some cost in
-    /// throughput.
+    /// How often the hook waits for the GPU to finish, to time it exactly.
     #[arg(long, value_enum, default_value = "step")]
     pub sync: SyncMode,
 
-    /// Print a one-line status every this many seconds (0 = only the summary).
-    #[arg(long, value_name = "SECS", default_value = "60", value_parser = parse_non_negative_f64)]
+    /// Seconds between status lines (0 = only the summary at the end).
+    #[arg(long, value_name = "SECS", default_value = "60", value_parser = non_negative)]
     pub status_every: f64,
 
-    /// Hourly GPU cost in USD (e.g. 2.49). Enables dollar-denominated waste.
-    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
-    pub cost_per_hour: Option<f64>,
-
-    /// Sampling interval in seconds (0.1 – 3600). Default 1, or the config file value.
-    #[arg(short, long, value_name = "SECS", value_parser = parse_interval)]
-    pub interval: Option<f64>,
-
-    /// Target MFU percentage used for "below target" and waste calculations.
-    /// Default: 45, or less on GPUs that cannot reach it.
-    #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
-    pub target_mfu: Option<f32>,
-
-    /// Which GPU profiling source to use for utilization (Linux/NVIDIA).
-    #[arg(long, value_enum)]
-    pub metrics_source: Option<MetricsSource>,
-
-    /// Directory where the training hook publishes its sockets.
-    #[arg(long, value_name = "DIR", env = "CALIBRATE_HOOK_DIR")]
-    pub hook_dir: Option<PathBuf>,
-
-    /// Append every snapshot as JSON Lines to this file.
-    #[arg(long, value_name = "FILE")]
-    pub record: Option<PathBuf>,
-
-    /// Append every raw sample tick as JSON Lines (replayable with `watch --replay`).
-    #[arg(long, value_name = "FILE")]
-    pub record_raw: Option<PathBuf>,
-
-    /// Write an HTML report of the session to this file when the job ends.
-    #[arg(long, value_name = "FILE")]
+    /// Write an HTML report to this file when the job ends.
+    #[arg(long, value_name = "FILE", help_heading = EXPORT)]
     pub report: Option<PathBuf>,
 
-    /// Serve Prometheus metrics on this address (e.g. `0.0.0.0:9400`).
-    #[arg(long, value_name = "ADDR")]
-    pub prometheus_listen: Option<String>,
-
-    /// Push metrics to an OpenTelemetry collector over OTLP/HTTP.
-    #[arg(long, value_name = "URL")]
-    pub otlp_endpoint: Option<String>,
-
-    /// Extra header for OTLP requests (repeatable).
-    #[arg(long = "otlp-header", value_name = "KEY=VALUE", value_parser = parse_header)]
-    pub otlp_headers: Vec<(String, String)>,
+    #[command(flatten)]
+    pub monitor: MonitorArgs,
 }
 
-/// Arguments accepted by `calibrate report`.
 #[derive(Debug, clap::Args)]
 pub struct ReportArgs {
-    /// A `--record` file, or a `--record-raw` trace.
+    /// A `--record` or `--record-raw` file.
     #[arg(value_name = "FILE")]
     pub input: PathBuf,
 
-    /// Where to write the page. Default: the input with an `.html` extension.
+    /// Where to write the page. Default: the recording's name with `.html`.
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 
@@ -389,249 +324,239 @@ pub struct ReportArgs {
     #[arg(long, value_name = "TEXT")]
     pub title: Option<String>,
 
-    /// Hourly GPU cost in USD (raw traces only; recordings carry their own).
-    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
+    /// Hourly cost of the GPUs in USD (raw traces only).
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = non_negative)]
     pub cost_per_hour: Option<f64>,
 
-    /// Target MFU percentage (raw traces only).
-    #[arg(long, value_name = "PCT", value_parser = parse_target_pct)]
+    /// MFU to aim for, in percent (raw traces only).
+    #[arg(long, value_name = "PCT", value_parser = percentage)]
     pub target_mfu: Option<f32>,
 }
 
-/// Arguments accepted by `calibrate compare`.
 #[derive(Debug, clap::Args)]
 pub struct CompareArgs {
-    /// The reference session (`--record` file or `--record-raw` trace).
+    /// The session to compare against: a `--record` or `--record-raw` file.
     #[arg(value_name = "BASELINE")]
     pub baseline: PathBuf,
 
-    /// The session to judge against it.
+    /// The session to judge.
     #[arg(value_name = "CURRENT")]
     pub current: PathBuf,
 
-    /// Exit with status 3 if throughput (samples/s, else tokens/s, else MFU)
-    /// fell by more than this percentage.
-    #[arg(long, value_name = "PCT", value_parser = parse_non_negative_f64)]
+    /// Exit with status 3 if throughput fell by more than this percentage.
+    ///
+    /// Throughput is samples per second, else tokens per second, else MFU.
+    #[arg(long, value_name = "PCT", value_parser = non_negative)]
     pub fail_on_regression: Option<f64>,
 
-    /// Output format on stdout.
+    /// What to write to standard output.
     #[arg(short, long, value_enum, default_value = "terminal")]
     pub output: CompareOutput,
 
-    /// Hourly GPU cost in USD (raw traces only).
-    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = parse_non_negative_f64)]
+    /// Hourly cost of the GPUs in USD (raw traces only).
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = non_negative)]
     pub cost_per_hour: Option<f64>,
 }
 
-/// Output format for `calibrate compare`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CompareOutput {
     Terminal,
-    /// For pull-request comments and CI job summaries.
+    /// Table for pull-request comments and CI job summaries.
     Markdown,
     Json,
 }
 
-/// How often the automatic hook synchronises the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum SyncMode {
-    /// Once per step: exact step time and data wait, negligible overhead.
+    /// Once per step: exact step time and data wait.
     Step,
-    /// Also around the optimizer: exact compute/optimizer split.
+    /// Also around the optimizer: times it separately, but slows training a little.
     Phases,
 }
 
-/// Where per-GPU compute-utilization comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MetricsSource {
-    /// Best available: GPM, then DCGM, then NVML.
+    /// The first available: GPM, then DCGM, then NVML.
     Auto,
-    /// NVML GPU Performance Monitoring (Hopper+): SM / tensor-core activity.
+    /// Tensor-core activity from the driver (Hopper and newer).
     Gpm,
-    /// DCGM profiling fields via `dcgmi dmon` (A100, H100, L4, ...).
+    /// Tensor-core activity from DCGM, through `dcgmi` (A100, H100, L4, ...).
     Dcgm,
-    /// Plain NVML utilization (kernel busy time). Works everywhere; MFU upper bound only.
+    /// Busy time, on every GPU: only an upper bound on MFU.
     Nvml,
 }
 
-/// Available output renderers for `watch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum OutputFormat {
-    /// Live TUI dashboard (default). Press q, Esc or Ctrl+C to quit.
+    /// Live dashboard. Press q, Esc or Ctrl+C to quit.
     Terminal,
-    /// Newline-delimited JSON snapshots (versioned schema) on stdout.
+    /// One JSON object per sample.
     Json,
-    /// Nothing on stdout — for headless use with exporters or `--record`.
+    /// Nothing, for use with recording or exporting.
     None,
 }
 
-//  calibrate bench
-
-/// Arguments accepted by `calibrate bench`.
 #[derive(Debug, clap::Args)]
 pub struct BenchArgs {
-    /// Path to the model file (.onnx, .gguf, .pt, .safetensors, .engine).
-    #[arg(short, long, value_name = "FILE")]
+    /// Model file (.onnx, .gguf, .pt, .safetensors) or Hugging Face model directory.
+    #[arg(short, long, value_name = "PATH")]
     pub model: PathBuf,
 
-    /// Comma-separated list of runtimes to test (e.g. onnxruntime,llamacpp).
-    /// If omitted, all installed runtimes compatible with the model format are tested.
+    /// Runtimes to compare, comma-separated: transformers, torchscript, onnxruntime,
+    /// tensorrt, llamacpp. Default: every installed one that can run the model.
+    ///
+    /// `metal-gemv` (macOS) times one synthetic matrix-vector product on the GPU
+    /// instead of the model, and runs only when named.
     #[arg(short, long, value_name = "RUNTIMES", value_delimiter = ',')]
     pub runtimes: Option<Vec<String>>,
 
-    /// Batch sizes to benchmark, comma-separated.
+    /// Batch sizes, comma-separated.
     #[arg(short, long, value_name = "SIZES", value_delimiter = ',', default_values_t = vec![1u32, 8, 32],
           value_parser = clap::value_parser!(u32).range(1..))]
     pub batch_sizes: Vec<u32>,
 
-    /// Primary metric to optimize for when selecting the recommended configuration.
+    /// What the recommended configuration should be best at.
     #[arg(long, value_enum, default_value = "latency")]
     pub optimize_for: OptimizeFor,
 
-    /// Number of timed measurement iterations per (runtime, batch) pair.
+    /// Timed runs per runtime and batch size.
     #[arg(long, value_name = "N", default_value = "100",
           value_parser = clap::value_parser!(u32).range(1..))]
     pub iterations: u32,
 
-    /// Number of warm-up iterations (discarded before timing starts).
+    /// Runs before timing starts.
     #[arg(long, value_name = "N", default_value = "20")]
     pub warmup: u32,
 
-    /// Length of the sustained-throughput window in seconds.
-    #[arg(long, value_name = "SECS", default_value = "5", value_parser = parse_positive_f64)]
+    /// Seconds to measure throughput for.
+    #[arg(long, value_name = "SECS", default_value = "5", value_parser = positive)]
     pub throughput_window: f64,
 
-    /// Input dimensions after the batch dimension, e.g. `3,224,224` or `512`.
-    /// Inferred from the model when omitted.
+    /// Input dimensions without the batch, e.g. `3,224,224`. Default: from the model.
     #[arg(long, value_name = "DIMS", value_delimiter = ',',
           value_parser = clap::value_parser!(u32).range(1..))]
     pub input_shape: Option<Vec<u32>>,
 
-    /// Sequence length for token-input models (transformers, ONNX dynamic axes, llama.cpp).
+    /// Tokens per sequence, for models that take tokens.
     #[arg(long, value_name = "TOKENS", default_value = "512",
           value_parser = clap::value_parser!(u32).range(1..))]
     pub seq_len: u32,
 
-    /// Kill a runtime's benchmark subprocess if it runs longer than this.
-    #[arg(long, value_name = "SECS", default_value = "600", value_parser = parse_positive_f64)]
+    /// Stop a runtime that needs longer than this for one batch size.
+    #[arg(long, value_name = "SECS", default_value = "600", value_parser = positive)]
     pub timeout: f64,
 
-    /// Output format.
+    /// What to write to standard output.
     #[arg(short, long, value_enum, default_value = "terminal")]
     pub output: BenchOutputFormat,
 
-    /// Compare results against a previously saved JSON baseline.
-    #[arg(long, value_name = "BASELINE_JSON")]
+    /// Compare with a report saved earlier.
+    #[arg(long, value_name = "FILE")]
     pub compare: Option<PathBuf>,
 
-    /// Save the full benchmark report to a JSON file for future comparison.
-    #[arg(long, value_name = "OUTPUT_JSON")]
+    /// Save the report as JSON, for `--compare`.
+    #[arg(long, value_name = "FILE")]
     pub save: Option<PathBuf>,
 }
 
-/// Which metric `calibrate bench` should optimise when making its recommendation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum OptimizeFor {
-    /// Minimise p99 latency — best for interactive / real-time serving.
+    /// Lowest p99 latency, for interactive use.
     Latency,
-    /// Maximise sustained requests per second — best for batch inference pipelines.
+    /// Most requests per second, for batch jobs.
     Throughput,
-    /// Minimise peak memory consumption — best for memory-constrained hardware.
+    /// Lowest peak memory, for small GPUs.
     Memory,
 }
 
-/// Output format for `calibrate bench` results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum BenchOutputFormat {
-    /// Formatted table printed to stdout (default).
+    /// Table and recommendation.
     Terminal,
-    /// Full JSON report including per-iteration timing arrays.
+    /// Everything, as `--save` writes it.
     Json,
-    /// Markdown report suitable for committing to a repository.
+    /// Table to paste or commit.
     Markdown,
 }
 
-//  calibrate plan
-
-/// Arguments accepted by `calibrate plan`.
 #[derive(Debug, clap::Args)]
 pub struct PlanArgs {
-    /// Hugging Face model ID (e.g. `meta-llama/Llama-3.1-8B`) or local path to a
-    /// model directory containing config.json.
-    #[arg(short, long, value_name = "MODEL_ID_OR_PATH")]
+    /// Hugging Face model, e.g. `meta-llama/Llama-3.1-8B`, or a local directory
+    /// with its config.json.
+    #[arg(short, long, value_name = "ID|PATH")]
     pub model: String,
 
-    /// Override the parameter count (billions), e.g. `7.6`.
-    #[arg(long, value_name = "BILLIONS", value_parser = parse_positive_f64)]
+    /// Parameters in billions, e.g. `7.6`. Default: looked up.
+    #[arg(long, value_name = "BILLIONS", value_parser = positive)]
     pub params_b: Option<f64>,
 
     /// Fine-tuning method.
     #[arg(long, value_enum, default_value = "lora")]
     pub method: FinetuneMethod,
 
-    /// Memory-efficiency library applied during training.
+    /// Memory-saving library.
     #[arg(long, value_enum, default_value = "none")]
     pub optimizer: OptimizerLib,
 
-    /// Weight quantization level (QLoRA always uses 4-bit base weights).
+    /// Precision of the base weights (always 4-bit with QLoRA).
     #[arg(long, value_enum, default_value = "none")]
     pub quantization: QuantLevel,
 
-    /// Number of training examples in the dataset. Required for cost estimation.
+    /// Training examples. Needed for time and cost.
     #[arg(long, value_name = "ROWS", value_parser = clap::value_parser!(u64).range(1..))]
     pub dataset_rows: Option<u64>,
 
-    /// Tokens per training example after padding/packing. Default 2048.
+    /// Tokens per training example, padding included. Default: 2048.
     #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u32).range(1..))]
     pub seq_len: Option<u32>,
 
-    /// Per-device micro-batch size (sequences per GPU per forward pass).
+    /// Examples per GPU in one forward pass.
     #[arg(long, value_name = "N", default_value = "1",
           value_parser = clap::value_parser!(u32).range(1..))]
     pub batch_size: u32,
 
-    /// Number of training epochs.
+    /// Passes over the dataset.
     #[arg(long, value_name = "N", default_value = "1",
           value_parser = clap::value_parser!(u32).range(1..))]
     pub epochs: u32,
 
-    /// Total spend limit in USD. Listings above it are flagged and never recommended.
-    #[arg(long, value_name = "USD", value_parser = parse_positive_f64)]
+    /// Most to spend, in USD. Listings above it are marked and never recommended.
+    #[arg(long, value_name = "USD", value_parser = positive)]
     pub budget: Option<f64>,
 
-    /// GPU availability requirement.
+    /// Which listings to show.
     #[arg(long, value_enum, default_value = "flexible")]
     pub availability: Availability,
 
-    /// Restrict results to specific providers (comma-separated: runpod, lambda, vastai).
+    /// Providers to ask, comma-separated: runpod, lambda, vastai. Default: all.
     #[arg(long, value_name = "PROVIDERS", value_delimiter = ',')]
     pub providers: Option<Vec<String>>,
 
-    /// Read GPU listings from a JSON file instead of live provider APIs.
+    /// Take prices from this JSON file instead of the providers.
     #[arg(long, value_name = "FILE")]
     pub prices_file: Option<PathBuf>,
 
-    /// Ignore cached provider prices and fetch fresh ones.
+    /// Fetch prices again instead of using cached ones.
     #[arg(long)]
     pub refresh_prices: bool,
 
-    /// Hardware utilization to assume (fraction, e.g. 0.38) — use the value
-    /// `calibrate watch` reports for a comparable job. Default 0.30.
-    #[arg(long, value_name = "0.0–1.0", value_parser = parse_ratio)]
+    /// Share of the GPU's peak the job will use, e.g. `0.38`. Default: 0.30.
+    ///
+    /// Best taken from `calibrate watch` on a similar job.
+    #[arg(long, value_name = "0.0–1.0", value_parser = fraction)]
     pub mfu: Option<f64>,
 
-    /// Output format.
+    /// What to write to standard output.
     #[arg(short, long, value_enum, default_value = "terminal")]
     pub output: PlanOutputFormat,
 }
 
-/// Output format for `calibrate plan` results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum PlanOutputFormat {
-    /// Workload analysis + ranked pricing table printed to stdout (default).
+    /// Memory estimate and ranked prices.
     Terminal,
-    /// Full JSON report including the complete VRAM breakdown and provider listings.
+    /// Everything, including the memory breakdown and every listing.
     Json,
 }
 
@@ -664,7 +589,7 @@ mod tests {
     fn readme_watch_example_parses() {
         let w = watch(&["--pid", "38291", "--cost-per-hour", "0.34"]);
         assert_eq!(w.pid, Some(38291));
-        assert_eq!(w.cost_per_hour, Some(0.34));
+        assert_eq!(w.monitor.cost_per_hour, Some(0.34));
     }
 
     #[test]
@@ -689,9 +614,9 @@ mod tests {
             "--record",
             "out.jsonl",
         ]);
-        assert_eq!(w.interval, Some(0.5));
+        assert_eq!(w.monitor.interval, Some(0.5));
         assert_eq!(w.output, OutputFormat::Json);
-        assert_eq!(w.metrics_source, Some(MetricsSource::Nvml));
+        assert_eq!(w.monitor.metrics_source, Some(MetricsSource::Nvml));
     }
 
     #[test]
@@ -753,7 +678,7 @@ mod tests {
             "Authorization=Bearer x",
         ]);
         assert_eq!(
-            w.otlp_headers,
+            w.monitor.otlp_headers,
             vec![("Authorization".to_string(), "Bearer x".to_string())]
         );
     }
@@ -802,7 +727,7 @@ mod tests {
         let Commands::Run(r) = cli.command else {
             panic!("expected run");
         };
-        assert_eq!(r.cost_per_hour, Some(2.0));
+        assert_eq!(r.monitor.cost_per_hour, Some(2.0));
         assert_eq!(r.command, ["python", "train.py", "--lr", "3e-4"]);
         assert!(parse(&["run"]).is_err());
         assert!(parse(&["run", "--sync", "none", "--", "x"]).is_err());

@@ -17,7 +17,7 @@ pub fn descendants(root: u32) -> Vec<u32> {
 }
 
 /// Pure tree walk over a process table (testable).
-pub fn descendants_in(table: &[(u32, u32)], root: u32) -> Vec<u32> {
+fn descendants_in(table: &[(u32, u32)], root: u32) -> Vec<u32> {
     if !table.iter().any(|&(p, _)| p == root) {
         return vec![];
     }
@@ -129,15 +129,16 @@ mod platform {
                 if pid <= 0 {
                     continue;
                 }
-                if let Some(ppid) = ppid_of(pid) {
-                    out.push((pid as u32, ppid));
+                if let Some(info) = bsd_info(pid) {
+                    out.push((pid as u32, info.pbi_ppid));
                 }
             }
         }
         out
     }
 
-    fn ppid_of(pid: libc::pid_t) -> Option<u32> {
+    /// `None` when the process is gone or belongs to another user.
+    fn bsd_info(pid: libc::pid_t) -> Option<libc::proc_bsdinfo> {
         // SAFETY: proc_bsdinfo is plain-old-data; proc_pidinfo writes at most
         // `size` bytes into it and returns the number written.
         unsafe {
@@ -150,7 +151,7 @@ mod platform {
                 &mut info as *mut _ as *mut libc::c_void,
                 size,
             );
-            (r == size).then_some(info.pbi_ppid)
+            (r == size).then_some(info)
         }
     }
 
@@ -166,22 +167,10 @@ mod platform {
         if !exists {
             return false;
         }
-        // SAFETY: see ppid_of.
-        unsafe {
-            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            let n = libc::proc_pidinfo(
-                pid as libc::pid_t,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                &mut info as *mut _ as *mut libc::c_void,
-                size,
-            );
-            if n == size {
-                return info.pbi_status != SZOMB;
-            }
+        match bsd_info(pid as libc::pid_t) {
+            Some(info) => info.pbi_status != SZOMB,
             // Unreadable (another user's process without root): trust kill().
-            std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            None => std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH),
         }
     }
 }

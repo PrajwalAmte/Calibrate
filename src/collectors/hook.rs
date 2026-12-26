@@ -15,6 +15,8 @@
 //! unknown message types and fields are ignored for forward compatibility.
 
 use std::collections::HashMap;
+use std::io::{ErrorKind, Read};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -22,7 +24,7 @@ use tracing::{debug, warn};
 
 use crate::collectors::{HookPeer, StepEvent};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 1;
 const MAX_LINE: usize = 64 * 1024;
 
 /// Default socket directory, shared with the Python side.
@@ -32,11 +34,11 @@ pub fn default_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-pub fn socket_path(dir: &Path, pid: u32) -> PathBuf {
+fn socket_path(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("calibrate-hook-{pid}.sock"))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Message {
     Hello {
@@ -55,43 +57,28 @@ enum Message {
     Unknown,
 }
 
-/// Parsed content of one protocol line.
-#[derive(Debug, PartialEq)]
-pub enum Parsed {
-    Hello(HookPeer),
-    Step(StepEvent),
-    Ignored,
+/// One JSON line from the hook; `None` if this version cannot use it.
+fn parse_line(line: &str) -> Option<Message> {
+    let message = serde_json::from_str(line)
+        .map_err(|e| debug!("ignoring malformed hook line: {e}"))
+        .ok()?;
+    let known = |v: &Option<u32>| v.unwrap_or(1) <= PROTOCOL_VERSION;
+    let usable = match &message {
+        Message::Hello { v, .. } => known(v),
+        Message::Step { v, step } => known(v) && step.step_s.is_finite() && step.step_s > 0.0,
+        Message::Unknown => false,
+    };
+    usable.then_some(message)
 }
 
-/// Parse a single JSON line from the hook.
-pub fn parse_line(line: &str) -> Parsed {
-    match serde_json::from_str::<Message>(line) {
-        Ok(Message::Hello { v, peer }) if v.unwrap_or(1) <= PROTOCOL_VERSION => Parsed::Hello(peer),
-        Ok(Message::Step { v, step })
-            if v.unwrap_or(1) <= PROTOCOL_VERSION
-                && step.step_s.is_finite()
-                && step.step_s > 0.0 =>
-        {
-            Parsed::Step(step)
-        }
-        Ok(_) => Parsed::Ignored,
-        Err(e) => {
-            debug!("ignoring malformed hook line: {e}");
-            Parsed::Ignored
-        }
-    }
-}
-
-#[cfg(unix)]
 struct Conn {
-    stream: std::os::unix::net::UnixStream,
+    stream: UnixStream,
     buf: Vec<u8>,
 }
 
 /// Non-blocking reader over all hook sockets of a process tree.
 pub struct HookClient {
     dir: PathBuf,
-    #[cfg(unix)]
     conns: HashMap<u32, Conn>,
     peers: HashMap<u32, HookPeer>,
     /// Closed connections whose peer is forgotten on the next poll, so a job
@@ -103,7 +90,6 @@ impl HookClient {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            #[cfg(unix)]
             conns: HashMap::new(),
             peers: HashMap::new(),
             departed: Vec::new(),
@@ -118,11 +104,7 @@ impl HookClient {
 
     /// Connect to new sockets for `pids`, drop dead ones, and drain all
     /// complete lines. Never blocks.
-    #[cfg(unix)]
     pub fn poll(&mut self, pids: &[u32]) -> Vec<StepEvent> {
-        use std::io::{ErrorKind, Read};
-        use std::os::unix::net::UnixStream;
-
         for pid in self.departed.drain(..) {
             self.peers.remove(&pid);
         }
@@ -176,14 +158,11 @@ impl HookClient {
                     continue;
                 };
                 match parse_line(text.trim()) {
-                    Parsed::Hello(peer) => {
+                    Some(Message::Hello { peer, .. }) => {
                         self.peers.insert(pid, peer);
                     }
-                    Parsed::Step(mut s) => {
-                        s.pid = pid;
-                        events.push(s);
-                    }
-                    Parsed::Ignored => {}
+                    Some(Message::Step { step, .. }) => events.push(StepEvent { pid, ..step }),
+                    _ => {}
                 }
             }
             if conn.buf.len() > MAX_LINE {
@@ -197,11 +176,6 @@ impl HookClient {
         }
         events
     }
-
-    #[cfg(not(unix))]
-    pub fn poll(&mut self, _pids: &[u32]) -> Vec<StepEvent> {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]
@@ -213,43 +187,35 @@ mod tests {
         let h = parse_line(
             r#"{"v":1,"type":"hello","pid":7,"rank":0,"world_size":2,"framework":"pytorch"}"#,
         );
-        match h {
-            Parsed::Hello(p) => {
-                assert_eq!(p.pid, 7);
-                assert_eq!(p.world_size, Some(2));
-            }
-            other => panic!("{other:?}"),
-        }
+        let Some(Message::Hello { peer, .. }) = h else {
+            panic!("{h:?}");
+        };
+        assert_eq!((peer.pid, peer.world_size), (7, Some(2)));
         let s = parse_line(
             r#"{"v":1,"type":"step","pid":7,"step":3,"t_end_ms":10,"step_s":0.5,"data_s":0.1,"flops":1e12,"extra":"ignored"}"#,
         );
-        match s {
-            Parsed::Step(e) => {
-                assert_eq!(e.step, 3);
-                assert_eq!(e.data_s, Some(0.1));
-                assert_eq!(e.compute_s, None);
-                assert_eq!(e.flops, Some(1e12));
-            }
-            other => panic!("{other:?}"),
-        }
+        let Some(Message::Step { step, .. }) = s else {
+            panic!("{s:?}");
+        };
+        assert_eq!(step.step, 3);
+        assert_eq!(step.data_s, Some(0.1));
+        assert_eq!(step.compute_s, None);
+        assert_eq!(step.flops, Some(1e12));
     }
 
     #[test]
     fn ignores_future_versions_unknown_types_and_garbage() {
-        assert_eq!(
-            parse_line(r#"{"v":99,"type":"step","pid":1,"step":1,"t_end_ms":1,"step_s":1}"#),
-            Parsed::Ignored
-        );
-        assert_eq!(parse_line(r#"{"v":1,"type":"bye"}"#), Parsed::Ignored);
-        assert_eq!(parse_line("not json"), Parsed::Ignored);
-        assert_eq!(
-            parse_line(r#"{"v":1,"type":"step","pid":1,"step":1,"t_end_ms":1,"step_s":0}"#),
-            Parsed::Ignored,
-            "zero-length steps are rejected"
-        );
+        for line in [
+            r#"{"v":99,"type":"step","pid":1,"step":1,"t_end_ms":1,"step_s":1}"#,
+            r#"{"v":1,"type":"bye"}"#,
+            "not json",
+            // A step of no length.
+            r#"{"v":1,"type":"step","pid":1,"step":1,"t_end_ms":1,"step_s":0}"#,
+        ] {
+            assert_eq!(parse_line(line), None, "{line}");
+        }
     }
 
-    #[cfg(unix)]
     #[test]
     fn reads_events_from_a_live_socket() {
         use std::io::Write;

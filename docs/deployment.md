@@ -4,10 +4,10 @@
 
 | Topology | Command | What you get |
 |---|---|---|
-| Interactive | `calibrate watch --pid N` | TUI on a training node |
+| Interactive | `calibrate watch --pid N` | live dashboard on a training node |
 | Node agent | `calibrate watch --gpus all --output none --prometheus-listen :9400` | every GPU on the node, continuously |
 | Job sidecar | `calibrate watch --process-name torchrun --output none --prometheus-listen :9401` | one job's process tree + hook metrics |
-| Batch report | `calibrate watch --pid N --duration 600 --output none --record run.jsonl --record-raw run.trace` | artefacts for CI or post-mortems |
+| Batch report | `calibrate watch --pid N --duration 600 --output none --record run.jsonl --record-raw run.trace` | recordings for CI or a later look |
 
 `SIGTERM`/`SIGINT` stop cleanly and flush recordings and a final OTLP push.
 

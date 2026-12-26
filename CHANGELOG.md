@@ -17,8 +17,27 @@ versioned separately (see `docs/json-schema.md`).
 - `calibrate prices` saves current cloud GPU prices to a file for
   `plan --prices-file`.
 
+### Changed
+
+- `--help` is shorter and groups the options: target, recording and exporting,
+  and the global ones.
+- `bench` lists only the runtimes that can run the model, unless you name others.
+  A runtime that fails shows the reason instead of only its name.
+- `bench` stops with an error when it does not know the model's format, and
+  before it measures anything when the `--compare` file cannot be read.
+- `bench` no longer shows a memory figure for llama.cpp. The old one was read after
+  the process had ended.
+
 ### Fixed
 
+- `bench --compare` called it an improvement when a runtime newly ran out of memory.
+  It is a regression now.
+- `bench --runtimes metal-gemv` ignored `--timeout` and reported 0 MiB.
+- `plan` ignored the weights next to a `config.json` given by its path, and
+  estimated the model's size instead.
+- `plan` did not explain the `low-rel` mark in its table.
+- A `--record` file that could no longer be written was not mentioned. Now there is
+  a warning.
 - `plan` recommended Vast.ai machines that had failed Vast.ai's own tests, such
   as an RTX 4090 at $0.07 per hour running at a tenth of its speed. Only verified
   machines are listed now.

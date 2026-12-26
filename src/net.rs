@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 
-pub const USER_AGENT: &str = concat!("calibrate/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("calibrate/", env!("CARGO_PKG_VERSION"));
 
 /// Fail fast when the user asked for no network access.
 pub fn ensure_online(what: &str) -> Result<()> {
@@ -19,22 +19,12 @@ pub fn ensure_online(what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Async client with the configured timeout (or `timeout` when given).
+/// Client with the given timeout, or else the configured one.
 pub fn client(timeout: Option<Duration>) -> Result<reqwest::Client> {
-    let t = timeout.unwrap_or(crate::config::get().http_timeout);
+    let timeout = timeout.unwrap_or(crate::config::get().http_timeout);
     Ok(reqwest::Client::builder()
-        .timeout(t)
-        .connect_timeout(t.min(Duration::from_secs(5)))
-        .user_agent(USER_AGENT)
-        .build()?)
-}
-
-/// Blocking client for code that runs on plain threads.
-pub fn blocking_client(timeout: Option<Duration>) -> Result<reqwest::blocking::Client> {
-    let t = timeout.unwrap_or(crate::config::get().http_timeout);
-    Ok(reqwest::blocking::Client::builder()
-        .timeout(t)
-        .connect_timeout(t.min(Duration::from_secs(5)))
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(5)))
         .user_agent(USER_AGENT)
         .build()?)
 }

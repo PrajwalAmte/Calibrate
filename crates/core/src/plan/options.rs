@@ -8,51 +8,51 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum FinetuneMethod {
-    /// Update all model parameters — highest VRAM, best accuracy ceiling.
+    /// Train every parameter. Needs the most memory.
     Full,
-    /// Low-Rank Adaptation — only small adapter matrices are trained.
+    /// Train small adapters only.
     Lora,
-    /// Quantized LoRA — base model in 4-bit, adapters in full precision.
+    /// LoRA on a 4-bit base model. Needs the least memory.
     Qlora,
 }
 
-/// Memory-efficiency library applied on top of the base framework.
+/// Memory-saving library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum OptimizerLib {
-    /// No additional memory optimizations beyond the base framework.
+    /// The framework as it is.
     None,
-    /// Unsloth — fused kernels, activation offloading and chunked cross-entropy.
+    /// Unsloth: fused kernels, activation offloading, loss computed in chunks.
     Unsloth,
-    /// DeepSpeed ZeRO-3 — shards weights, gradients and optimizer states across
-    /// the GPUs of an instance (optimizer offload to CPU on single-GPU instances).
+    /// DeepSpeed ZeRO-3: splits the training state across the instance's GPUs, or
+    /// moves the optimizer state to CPU memory when there is only one.
     DeepSpeed,
 }
 
-/// Weight quantization level applied to the model.
+/// Precision of the base weights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum QuantLevel {
-    /// Full precision (bfloat16 / float16).
+    /// 16-bit.
     None,
-    /// 8-bit quantization via bitsandbytes.
+    /// 8-bit, with bitsandbytes.
     #[cfg_attr(feature = "clap", value(name = "8bit"))]
     #[serde(rename = "8bit")]
     EightBit,
-    /// 4-bit NormalFloat quantization via bitsandbytes.
+    /// 4-bit, with bitsandbytes.
     #[cfg_attr(feature = "clap", value(name = "4bit"))]
     #[serde(rename = "4bit")]
     FourBit,
 }
 
-/// GPU availability requirement for the plan query.
+/// Which listings to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum Availability {
-    /// Only show GPU instances that are available to launch immediately.
+    /// Only GPUs that can be rented right now.
     Now,
-    /// Show all options, including those with a queue or currently unavailable.
+    /// Also those with a queue or sold out.
     Flexible,
 }
