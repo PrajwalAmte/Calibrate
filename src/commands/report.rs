@@ -10,10 +10,10 @@ use crate::report::{self, compare, html, TraceOptions};
 /// `compare` exits with this when the current run is slower than allowed.
 const EXIT_REGRESSION: i32 = 3;
 
-/// Summarise `input` and write it to `output` as a self-contained page.
+/// Write `input` to `output` as a self-contained page.
 pub fn write_html(input: &Path, output: &Path, title: &str, options: TraceOptions) -> Result<()> {
-    let summary = report::load(input, options)?;
-    std::fs::write(output, html::render(&summary, title)?)
+    let recording = report::load(input, options)?;
+    std::fs::write(output, html::render(&recording, title)?)
         .with_context(|| format!("writing {}", output.display()))
 }
 
@@ -57,7 +57,7 @@ pub async fn run_compare(args: CompareArgs) -> Result<()> {
     })
     .await
     .context("comparison panicked")??;
-    let comparison = compare::compare(&a, &b);
+    let comparison = compare::compare(&a, &b)?;
 
     match args.output {
         CompareOutput::Terminal => print!("{}", compare::render_terminal(&comparison)),
@@ -69,10 +69,7 @@ pub async fn run_compare(args: CompareArgs) -> Result<()> {
         // A gate that cannot measure must not pass.
         let Some(gate) = &comparison.gate else {
             if let Some(why) = &comparison.gate_skipped {
-                bail!(
-                    "--fail-on-regression cannot judge this comparison: {why}; record the \
-                     baseline on the same GPU type and count"
-                );
+                bail!("--fail-on-regression cannot judge this comparison: {why}");
             }
             bail!(
                 "--fail-on-regression needs throughput or comparable MFU in both runs; record \
@@ -81,7 +78,7 @@ pub async fn run_compare(args: CompareArgs) -> Result<()> {
         };
         if -gate.change_pct > limit {
             eprintln!(
-                "[calibrate] regression: {} fell {:.1}% (limit {limit}%)",
+                "[calibrate] regression: {} got {:.1}% worse (limit {limit}%)",
                 gate.metric, -gate.change_pct
             );
             std::process::exit(EXIT_REGRESSION);

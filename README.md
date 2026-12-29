@@ -1,11 +1,12 @@
 # calibrate
 
 Shows how much of a GPU's peak a training job really uses, where the time goes,
-and the one change most likely to help. For NVIDIA GPUs and Apple Silicon, on
-Linux and macOS.
+and the one change most likely to help. Does the same for model servers under load.
+For NVIDIA GPUs and Apple Silicon, on Linux and macOS.
 
 ```bash
-calibrate run -- python train.py
+calibrate run -- python train.py                    # a training job
+calibrate load --url http://localhost:8000/v1       # a model server
 ```
 
 In your browser, with nothing to install: **[see demo reports](https://prajwalamte.github.io/Calibrate/#reports)**,
@@ -16,8 +17,9 @@ In your browser, with nothing to install: **[see demo reports](https://prajwalam
 |---|---|
 | [`run`](#run-measure-a-job) | Start a training command and measure it, with no code changes |
 | [`watch`](#watch-measure-a-running-job) | Measure a job that is already running, or whole GPUs |
-| [`report`](#report-and-compare) | Turn a recorded session into an HTML report |
-| [`compare`](#report-and-compare) | Compare two recorded sessions, and optionally fail on a slowdown |
+| [`load`](#load-test-a-model-server) | Load-test a running model server and find what limits it |
+| [`report`](#report-and-compare) | Turn a recorded session or load test into an HTML report |
+| [`compare`](#report-and-compare) | Compare two of them, and optionally fail on a slowdown |
 | [`plan`](#plan-price-a-fine-tuning-run) | Estimate the memory, time and cost of a fine-tuning run on cloud GPUs |
 | [`prices`](docs/configuration.md#prices-file) | Save current cloud GPU prices to a file for `plan` |
 | [`bench`](#bench-compare-inference-runtimes) | Compare the speed and memory of inference runtimes on one model |
@@ -157,7 +159,7 @@ Data wait                   64.4%        16.1%   -48.3 pts  better
 ```
 
 `calibrate report before.jsonl` makes one HTML file to share, which loads nothing
-from the network. It shows the script's name but not its arguments or the hostname.
+from the network. It leaves out the script's arguments, the hostname and a server's address.
 The [viewer](https://prajwalamte.github.io/Calibrate/viewer/) makes the same page in
 your browser, without uploading the recording.
 
@@ -189,6 +191,33 @@ recommends the cheapest.
 * **Prices** are cached for 15 minutes. Lambda needs `LAMBDA_API_KEY`. For your own
   prices or machines, use a [prices file](docs/configuration.md#prices-file).
   Sold-out GPUs are listed but never recommended.
+
+## load: test a model server
+
+```bash
+calibrate load --url http://localhost:8000/v1 --concurrency 1,8,32 --cost-per-hour 2
+```
+
+Works with any server that has an OpenAI-compatible API: vLLM, SGLang, llama.cpp,
+Ollama and others. Against a simulated server that handles 8 requests at once:
+
+```text
+                 First token  Time per token
+   At once      p50      p95    p50      p95  Tokens/s  Requests  $/1M tokens
+         1    21 ms   ~22 ms  10 ms   ~10 ms        99        12         5.63
+>        8    21 ms    21 ms  10 ms    10 ms       791        96         0.70
+        32  3055 ms  3057 ms  10 ms    10 ms       791        96         0.70
+
+  > Best level : 8 at once, the fewest that reach 95% of the top throughput
+  Finding      : Requests wait in line with 32 at once
+  Fix          : The server works on about 8 at a time and the others wait, which delays their
+                 first token. If GPU memory allows, raise its limit ...
+```
+
+The finding combines the replies with the GPU's counters, when the server runs on the
+same machine, and with the server's own queue and cache figures.
+Save a run with `--save` to use it with `report` and `compare`.
+[How it measures, and what it can find](docs/load.md).
 
 ## bench: compare inference runtimes
 

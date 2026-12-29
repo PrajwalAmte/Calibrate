@@ -51,6 +51,22 @@ comparable the check fails instead of passing silently.
   your runs vary.
 * Re-record the baseline when the hardware, driver or model changes.
 
+## A model server
+
+The check can also load-test a server that an earlier step started. Give it the
+options of [`calibrate load`](load.md) instead of a command:
+
+```yaml
+      - run: ./start-server.sh          # returns when the server is ready
+      - uses: PrajwalAmte/Calibrate@v0.5.0
+        with:
+          load: --url http://localhost:8000/v1 --concurrency 1,8,32
+          baseline: perf/load.json
+```
+
+The baseline is `current.json` from the artifact. It holds the server's address in
+`url`; remove that field first if your repository is public. [What is compared](load.md#comparing-two-runs).
+
 ## Without GitHub Actions
 
 ```bash

@@ -9,6 +9,7 @@ mod config;
 mod error;
 mod export;
 mod gpu_specs;
+mod load;
 mod metrics;
 mod net;
 mod output;
@@ -25,8 +26,9 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     // Diagnostics go to stderr so stdout stays machine-readable.
+    // The HTTP library warns about connections that calibrate reports itself.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,hyper_util=error"));
     use std::io::IsTerminal;
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -48,6 +50,7 @@ async fn main() -> Result<()> {
         Commands::Compare(args) => commands::report::run_compare(args).await,
         Commands::Probe(args) => commands::probe::run(args).await,
         Commands::Bench(args) => commands::bench::run(args).await,
+        Commands::Load(args) => commands::load::run(args).await,
         Commands::Plan(args) => commands::plan::run(args).await,
         Commands::Prices(args) => commands::prices::run(args).await,
     }

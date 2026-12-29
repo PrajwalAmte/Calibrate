@@ -184,6 +184,15 @@ else
     skip "torchscript bench (PyTorch not installed)"
 fi
 
+section "load, report, compare"
+expect "unreachable server" "cannot connect" "$("$CAL" load --url http://127.0.0.1:9 --model m 2>&1)"
+expect "plain address required" "must start with http" "$("$CAL" load --url localhost:8000 2>&1)"
+expect_exit "report of a load test" 0 "$CAL" report "$FIX/load_test.json" --output "$WORK/load.html"
+expect "same load test passes the gate" "^Tokens/s, 64 at once .* same" \
+    "$("$CAL" compare "$FIX/load_test.json" "$FIX/load_test.json" --fail-on-regression 1 2>&1)"
+expect "a load test is not a session" "training session and the other a load test" \
+    "$("$CAL" compare "$FIX/load_test.json" "$FIX/healthy_h100_gpm.jsonl" 2>&1)"
+
 section "Python hook"
 if (cd "$REPO/python" && python3 -m unittest discover -s tests >"$WORK/py.log" 2>&1); then
     pass "calibrate_hook unit tests"

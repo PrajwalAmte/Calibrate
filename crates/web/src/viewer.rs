@@ -28,7 +28,7 @@ fn session_page(request: &[u8]) -> Result<Page> {
         // The reason alone: the JSON parser's details would not help on a page.
         .map_err(|e| anyhow!("{e}"))?;
     Ok(Page {
-        html: html::render(&loaded.summary, &r.title)?,
+        html: html::render(&loaded.recording, &r.title)?,
         note: loaded.note,
     })
 }

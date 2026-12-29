@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::gpu_specs::SpecDb;
+use crate::load::{LoadReport, LOAD_VERSION};
 use crate::session::analyzer::{Analyzer, SessionConfig};
 use crate::session::state::{snapshot_line, SCHEMA_VERSION};
 use crate::trace;
@@ -313,16 +314,27 @@ pub struct TraceOptions {
     pub target_mfu: Option<f32>,
 }
 
-/// A summary, and what to know about the file it came from.
+/// What a file can hold. The names are the ones the report page looks for.
+#[derive(Debug, Serialize)]
+pub enum Recording {
+    /// A training session.
+    #[serde(rename = "summary")]
+    Session(Box<Summary>),
+    /// A load test of a model server.
+    #[serde(rename = "load")]
+    Load(Box<LoadReport>),
+}
+
+/// A recording, and what to know about the file it came from.
 #[derive(Debug)]
 pub struct Loaded {
-    pub summary: Summary,
+    pub recording: Recording,
     pub note: Option<String>,
 }
 
 const NOT_A_RECORDING: &str = "not a calibrate recording";
 
-/// Summarise a recording or raw trace. `specs` is only called for a trace: a
+/// Read a load test, or summarise a session or raw trace. `specs` is only called for a trace: a
 /// recording already holds the results.
 pub fn read(
     mut input: impl BufRead,
@@ -332,16 +344,41 @@ pub fn read(
     let mut first = String::new();
     input.read_line(&mut first).context(NOT_A_RECORDING)?;
     let is_trace = first.contains("\"calibrate_trace\"");
+    // On one line as calibrate writes it, or formatted by another tool.
+    let is_load = first.contains("\"calibrate_load\"") || first.trim() == "{";
     let input = Cursor::new(first).chain(input);
+    if is_load {
+        return Ok(Loaded {
+            recording: Recording::Load(Box::new(read_load(input)?)),
+            note: None,
+        });
+    }
     let (snapshots, note) = if is_trace {
         (analyse_trace(input, options, specs())?, None)
     } else {
         read_recorded(input)?
     };
     Ok(Loaded {
-        summary: summarise(&snapshots)?,
+        recording: Recording::Session(Box::new(summarise(&snapshots)?)),
         note,
     })
+}
+
+fn read_load(input: impl Read) -> Result<LoadReport> {
+    let v: serde_json::Value = serde_json::from_reader(input).context(NOT_A_RECORDING)?;
+    let version = v["calibrate_load"].as_u64().context(NOT_A_RECORDING)?;
+    if version > LOAD_VERSION.into() {
+        bail!("written by a newer calibrate (load test {version}); please upgrade");
+    }
+    let mut report: LoadReport = serde_json::from_value(v).context("the load test is damaged")?;
+    // A report is made to be shared, so it names neither the server's address nor
+    // the folder of a model that is called by its path.
+    report.url.clear();
+    if report.model.starts_with('/') {
+        let name = report.model.trim_end_matches('/').rsplit('/').next();
+        report.model = name.unwrap_or_default().to_string();
+    }
+    Ok(report)
 }
 
 fn read_recorded(input: impl BufRead) -> Result<(Vec<Snapshot>, Option<String>)> {
@@ -427,16 +464,21 @@ mod tests {
         })
     }
 
+    fn session(loaded: Result<Loaded>) -> Summary {
+        match loaded.unwrap().recording {
+            Recording::Session(s) => *s,
+            Recording::Load(_) => panic!("not a session"),
+        }
+    }
+
     #[test]
     fn uses_only_the_best_mfu_source_and_medians() {
-        let s = load(&[
+        let s = session(load(&[
             snapshot(0.0, "kernel_busy", 60.0, None),
             snapshot(1.0, "instrumented", 10.0, Some(100.0)),
             snapshot(2.0, "instrumented", 12.0, Some(300.0)),
             snapshot(3.0, "instrumented", 11.0, Some(200.0)),
-        ])
-        .unwrap()
-        .summary;
+        ]));
         assert_eq!(s.mfu_source, "instrumented");
         assert_eq!(s.mfu_pct, Some(11.0), "busy time never mixes in");
         assert_eq!(s.tokens_per_sec, Some(200.0));
@@ -466,8 +508,9 @@ mod tests {
             r#"{"event":"snap"#.to_string(),
         ])
         .unwrap();
-        assert_eq!(killed.summary.points.len(), 1);
-        assert!(killed.note.unwrap().starts_with("line 2 is incomplete"));
+        let note = killed.note.clone().unwrap();
+        assert!(note.starts_with("line 2 is incomplete"));
+        assert_eq!(session(Ok(killed)).points.len(), 1);
 
         let refused = |bytes: &[u8], why: &str| {
             let e = read(bytes, TraceOptions::default(), SpecDb::builtin).unwrap_err();
@@ -480,10 +523,45 @@ mod tests {
             br#"{"event":"snapshot","schema_version":99}"#,
             "newer calibrate",
         );
+        refused(b"{\n  \"model_path\": \"m.onnx\"\n}", NOT_A_RECORDING);
+        refused(br#"{"calibrate_load":2}"#, "newer calibrate");
+        refused(br#"{"calibrate_load":1}"#, "damaged");
         refused(
             br#"{"calibrate_trace":1,"calibrate_version":"0","backend":"x","metrics_source":"x","scope":"process"}"#,
             "no samples",
         );
+    }
+
+    #[test]
+    fn a_shared_load_test_names_no_address_or_folder() {
+        let saved = include_str!("../../../../tests/fixtures/load_test.json");
+        let model = |name: &str| {
+            let saved = saved.replace("example/model-8b", name);
+            match load(&[saved]).unwrap().recording {
+                Recording::Load(r) => {
+                    assert_eq!(r.url, "");
+                    r.model
+                }
+                Recording::Session(_) => panic!("not a load test"),
+            }
+        };
+        assert_eq!(model("/home/me/models/llama-8b.gguf"), "llama-8b.gguf");
+        assert_eq!(model("/home/me/llama-8b/"), "llama-8b");
+        assert_eq!(model("example/model-8b"), "example/model-8b");
+    }
+
+    #[test]
+    fn load_tests_open_on_one_line_or_formatted() {
+        let saved = include_str!("../../../../tests/fixtures/load_test.json");
+        let formatted: serde_json::Value = serde_json::from_str(saved).unwrap();
+        let formatted = serde_json::to_string_pretty(&formatted).unwrap();
+        for text in [saved, &formatted] {
+            let loaded = read(text.as_bytes(), TraceOptions::default(), SpecDb::builtin);
+            match loaded.unwrap().recording {
+                Recording::Load(r) => assert_eq!(r.levels.len(), 3),
+                Recording::Session(_) => panic!("not a load test"),
+            }
+        }
     }
 
     #[test]
@@ -493,7 +571,7 @@ mod tests {
             cost_per_hour: Some(2.0),
             ..Default::default()
         };
-        let s = read(trace, options, SpecDb::builtin).unwrap().summary;
+        let s = session(read(trace, options, SpecDb::builtin));
         assert_eq!(s.mfu_source, "instrumented");
         assert!(s.tokens_per_sec.is_some());
         assert_eq!(s.cost_per_hour, Some(2.0));

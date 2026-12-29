@@ -43,6 +43,7 @@ runpod_api_key = "..."
 | `CALIBRATE_CONFIG` | config file path |
 | `CALIBRATE_OFFLINE` | `1`/`true`/`yes` = offline |
 | `CALIBRATE_SPECS_URL` | mirror of the GPU spec database |
+| `CALIBRATE_API_KEY` | key that `load` sends to the model server |
 | `CALIBRATE_HOOK_DIR` | Python hook socket directory (default `/tmp`) |
 | `CALIBRATE_PYTHON` | interpreter for `bench` drivers (default `python3`) |
 | `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` | gated/private Hugging Face models (also read from `huggingface-cli login`'s token file) |
@@ -58,7 +59,8 @@ host are honoured.
 
 * `--offline` (or `CALIBRATE_OFFLINE=1`): no network at all. `watch` uses the
   built-in spec table; `plan` needs `--params-b` or a local model directory
-  and a `--prices-file`; cached prices are used with an age warning.
+  and a `--prices-file`; cached prices are used with an age warning. `load` only
+  tests servers on the same machine.
 * Point `CALIBRATE_SPECS_URL` and `HF_ENDPOINT` at internal mirrors to keep
   online features without internet egress.
 

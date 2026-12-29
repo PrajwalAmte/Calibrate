@@ -124,11 +124,11 @@ for (const page of ["index.html", "plan/index.html", "viewer/index.html"]) {
 }
 console.log("ok    demo reports and links");
 
-// Every raw trace in the tests, and two real recordings.
+// Every recording in the tests, and two real ones.
 const inRepository = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 const fixtures = inRepository("tests/fixtures/");
 const recordings = [
-  ...(await readdir(fixtures)).filter((f) => f.endsWith(".jsonl")).map((f) => fixtures + f),
+  ...(await readdir(fixtures)).filter((f) => /\.jsonl?$/.test(f)).map((f) => fixtures + f),
   inRepository("evidence/calibrate/watch_hard.jsonl"),
   inRepository("evidence/calibrate/watch_soft.jsonl"),
 ];

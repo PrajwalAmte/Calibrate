@@ -9,10 +9,11 @@ bumps the version. Consumers should ignore unknown fields.
 | `watch --output json`, `watch --record` | `schema_version` | 1 |
 | `plan --output json` | `schema_version` | 1 |
 | `watch --record-raw` traces | `calibrate_trace` (header line) | 1 |
+| `load --output json`, `load --save` | `calibrate_load` | 1 |
 | Python hook socket | `v` | 1 |
 
 Durations are seconds (`*_secs`) or milliseconds (`*_ms`); percentages are
-0–100 (`*_pct`); memory is MiB (`*_mib`). A metric that is not available is
+0–100 (`*_pct`); memory is MiB or GiB (`*_mib`, `*_gib`). A metric that is not available is
 `null`, never `0`.
 
 ## `watch` JSON lines
@@ -88,6 +89,44 @@ samples_per_sec, ranks`. Timing fields exclude the first 10 (warm-up) steps.
 * `gate_skipped`: why there is no gate although figures exist, for example different
   hardware; otherwise `null`.
 * `notes[]`.
+
+For load tests, each `metric` names its level, such as `Tokens/s, 8 at once`, and
+`gate` is the worst of them. A change within the noise of the two runs counts as 0.
+
+## `load --output json` and `--save`
+
+One line. Times are milliseconds. [What the figures mean](load.md).
+
+```jsonc
+{
+  "calibrate_load": 1, "calibrate_version": "0.5.0", "started_ms": 1760000000000,
+  "url": "http://localhost:8000/v1", "model": "my-model",
+  "server": "vllm",                  // vllm | sglang | llama.cpp | ollama | unknown
+  "workload": { "api": "chat", "prompt_tokens": 512, "output_tokens": 128 },
+  "duration_secs": 30.0,             // measured time per level
+  "network_ms": 0.4,                 // time to connect and reach the server, part of every ttft
+  "gpu_name": "NVIDIA H100 80GB HBM3",   // null if the GPUs were not read
+  "cost_per_hour": 2.99,
+  "levels": [ {
+    "concurrency": 8, "requests": 240, "failed": 0,
+    "error": null,                   // most common reason for a failure
+    "prompt_tokens": 512.0, "output_tokens": 128.0,    // means, as counted by the server
+    "ttft": { "p50_ms": 45.0, "p95_ms": 61.0, "p99_ms": 70.0,
+              "p50_low_ms": 44.0, "p50_high_ms": 46.0 },   // 95% confidence interval
+    "itl": { ... },                  // time per token after the first
+    "total": { ... },                // whole reply
+    "requests_per_sec": 8.0,
+    "tokens_per_sec": 1024.0, "tokens_per_sec_low": 1010.0, "tokens_per_sec_high": 1038.0,
+    "usd_per_million_tokens": 0.81,
+    "gpu": { "busy_pct": 97.0, "tensor_active_pct": 40.0, "dram_active_pct": 58.0,
+             "vram_used_gib": 72.5, "vram_total_gib": 79.6, "power_w": 610.0 },
+    "server": { "running": 8.0, "waiting": 0.0, "kv_cache_pct": 12.0, "preemptions": 0.0 }
+  } ],
+  "best_concurrency": 8,
+  "finding": { "title": "...", "action": "..." },
+  "warnings": []
+}
+```
 
 ## Raw traces (`--record-raw`)
 

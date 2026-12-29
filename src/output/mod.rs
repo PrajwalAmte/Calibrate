@@ -1,5 +1,6 @@
 pub mod bench;
 pub mod json;
+pub mod load;
 pub mod plan;
 pub mod summary;
 pub mod terminal;

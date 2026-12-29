@@ -4,6 +4,7 @@
 
 pub mod analysis;
 pub mod gpu_specs;
+pub mod load;
 pub mod metrics;
 pub mod plan;
 pub mod report;

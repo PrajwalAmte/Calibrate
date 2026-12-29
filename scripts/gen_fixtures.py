@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the synthetic traces in tests/fixtures/.
+"""Generate the synthetic recordings in tests/fixtures/.
 
-Each trace is in the exact `calibrate watch --record-raw` format, so real
+Each trace (.jsonl) is in the exact `calibrate watch --record-raw` format, so real
 traces recorded on GPU machines can be added next to these and replayed by
-the same tests. Deterministic (fixed seed) so fixtures are reproducible:
+the same tests. load_test.json is what `calibrate load --save` writes. Deterministic (fixed seed) so fixtures are reproducible:
 
     python3 scripts/gen_fixtures.py && git diff --stat tests/fixtures
 """
@@ -54,6 +54,45 @@ def write(name, hdr, ticks):
         f.write(json.dumps(hdr) + "\n")
         for t in ticks:
             f.write(json.dumps(t) + "\n")
+
+
+def load_test():
+    """vLLM that works on 64 requests at once and leaves the others waiting."""
+    def latency(p50, p95):
+        return {"p50_ms": p50, "p95_ms": p95, "p99_ms": p95 * 1.1,
+                "p50_low_ms": p50 * 0.98, "p50_high_ms": p50 * 1.02}
+
+    def level(concurrency, requests, ttft, itl, tokens_per_sec, busy, waiting, cache):
+        total = [t + 255 * i for t, i in zip(ttft, itl)]
+        return {"concurrency": concurrency, "requests": requests, "failed": 0, "error": None,
+                "prompt_tokens": 1026.0, "output_tokens": 256.0,
+                "ttft": latency(*ttft), "itl": latency(*itl), "total": latency(*total),
+                "requests_per_sec": requests / 30, "tokens_per_sec": tokens_per_sec,
+                "tokens_per_sec_low": tokens_per_sec * 0.98,
+                "tokens_per_sec_high": tokens_per_sec * 1.02,
+                "usd_per_million_tokens": 2.99 / 3600 / tokens_per_sec * 1e6,
+                "gpu": {"busy_pct": busy, "tensor_active_pct": busy * 0.4,
+                        "dram_active_pct": busy * 0.6, "vram_used_gib": 72.5,
+                        "vram_total_gib": 79.6, "power_w": 180 + busy * 4.5},
+                "server": {"running": float(concurrency - waiting), "waiting": float(waiting),
+                           "kv_cache_pct": cache, "preemptions": 0.0}}
+
+    return {"calibrate_load": 1, "calibrate_version": "0.5.0", "started_ms": T0,
+            "url": "http://localhost:8000/v1", "model": "example/model-8b", "server": "vllm",
+            "workload": {"api": "chat", "prompt_tokens": 1024, "output_tokens": 256},
+            "duration_secs": 30.0, "network_ms": 0.4, "gpu_name": "NVIDIA H100 80GB HBM3", "cost_per_hour": 2.99,
+            "levels": [
+                level(1, 16, (38.0, 45.0), (7.1, 7.3), 138.0, 88.0, 0, 0.6),
+                level(64, 640, (95.0, 210.0), (11.4, 12.6), 5450.0, 97.0, 0, 38.0),
+                level(256, 655, (9100.0, 9450.0), (11.6, 12.9), 5590.0, 98.0, 192, 38.5)],
+            "best_concurrency": 64,
+            "finding": {
+                "title": "Requests wait in line with 256 at once",
+                "action": "The server works on about 64 at a time and the others wait, which "
+                          "delays their first token. If GPU memory allows, raise "
+                          "`--max-num-seqs`; otherwise add another server or send fewer at once."},
+            "warnings": ["Fewer than 20 requests were measured at 1 at once, so p95 is rough "
+                         "there. A longer --duration helps."]}
 
 
 def main():
@@ -165,6 +204,8 @@ def main():
         tick(i, [gpu(name="NVIDIA L40S", util=98, tensor=40, sm=92, clock=2200, total=46068,
                      vram=30000, power=330, limit=350.0, default_limit=350.0)])
         for i in range(40)])
+
+    write("load_test.json", load_test(), [])
 
     print("wrote fixtures to", os.path.normpath(OUT))
 

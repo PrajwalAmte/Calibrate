@@ -7,6 +7,13 @@ versioned separately (see `docs/json-schema.md`).
 
 ### Added
 
+- `calibrate load` tests a running model server (vLLM, SGLang, llama.cpp, Ollama or
+  anything else with an OpenAI-compatible API) at several numbers of requests at once.
+  It measures the time to the first token, the time per token, throughput and cost,
+  and names what limits the server, from the replies, the GPU's counters and the
+  server's own figures. See `docs/load.md`.
+- `report`, `compare` and the website's viewer open saved load tests, and the GitHub
+  Action can run one with its new `load` input.
 - A website with demo reports: https://prajwalamte.github.io/Calibrate/.
 - A web planner: `calibrate plan` in the browser, at
   https://prajwalamte.github.io/Calibrate/plan/. It runs the same code as the
@@ -27,6 +34,8 @@ versioned separately (see `docs/json-schema.md`).
   before it measures anything when the `--compare` file cannot be read.
 - `bench` no longer shows a memory figure for llama.cpp. The old one was read after
   the process had ended.
+- The message of a failed `compare --fail-on-regression` says that a figure got worse,
+  because it can now be a latency.
 
 ### Fixed
 

@@ -56,9 +56,9 @@ pub enum Commands {
     Run(RunArgs),
     /// Measure a job that is already running, or whole GPUs.
     Watch(WatchArgs),
-    /// Turn a recorded session into a self-contained HTML report.
+    /// Turn a recorded session or load test into a self-contained HTML report.
     Report(ReportArgs),
-    /// Compare two recorded sessions, and optionally fail on a slowdown.
+    /// Compare two recorded sessions or load tests, and optionally fail on a slowdown.
     Compare(CompareArgs),
     /// Estimate the memory, time and cost of a fine-tuning run on cloud GPUs.
     ///
@@ -72,6 +72,13 @@ pub enum Commands {
     /// Measures latency (p50, p95, p99), throughput and peak memory for each
     /// runtime and batch size, and recommends one.
     Bench(BenchArgs),
+    /// Load-test a running model server and find what limits it.
+    ///
+    /// Keeps a number of requests running at once on any server with an
+    /// OpenAI-compatible API (vLLM, SGLang, llama.cpp, Ollama, ...). Measures the
+    /// time to the first token, the time per token and the throughput, and names one
+    /// cause and one fix. Only test servers that you may put under load.
+    Load(LoadArgs),
     /// Check drivers, profiling support, process access, config and network.
     ///
     /// Every failed check comes with the steps to fix it.
@@ -312,7 +319,7 @@ pub struct RunArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct ReportArgs {
-    /// A `--record` or `--record-raw` file.
+    /// A `--record`, `--record-raw` or `load --save` file.
     #[arg(value_name = "FILE")]
     pub input: PathBuf,
 
@@ -335,17 +342,18 @@ pub struct ReportArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct CompareArgs {
-    /// The session to compare against: a `--record` or `--record-raw` file.
+    /// The run to compare against: a `--record`, `--record-raw` or `load --save` file.
     #[arg(value_name = "BASELINE")]
     pub baseline: PathBuf,
 
-    /// The session to judge.
+    /// The run to judge.
     #[arg(value_name = "CURRENT")]
     pub current: PathBuf,
 
     /// Exit with status 3 if throughput fell by more than this percentage.
     ///
-    /// Throughput is samples per second, else tokens per second, else MFU.
+    /// Throughput is samples per second, else tokens per second, else MFU. For load
+    /// tests, latency and answered requests count too, at every level.
     #[arg(long, value_name = "PCT", value_parser = non_negative)]
     pub fail_on_regression: Option<f64>,
 
@@ -478,6 +486,106 @@ pub enum BenchOutputFormat {
     Json,
     /// Table to paste or commit.
     Markdown,
+}
+
+/// The address of an API, without a trailing slash.
+fn base_url(s: &str) -> Result<reqwest::Url, String> {
+    let url: reqwest::Url = s.parse().map_err(|e| format!("{e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("must start with http:// or https://".into());
+    }
+    let extras = [url.query(), url.fragment(), url.password()];
+    if !url.username().is_empty() || extras.iter().any(Option::is_some) {
+        return Err("must be a plain address such as http://localhost:8000/v1".into());
+    }
+    let path = match url.path().trim_end_matches('/') {
+        "" => "/v1".to_string(),
+        path => path.to_string(),
+    };
+    let mut url = url;
+    url.set_path(&path);
+    Ok(url)
+}
+
+#[derive(Debug, clap::Args)]
+pub struct LoadArgs {
+    /// Address of the server's API, e.g. `http://localhost:8000/v1`.
+    ///
+    /// If the server needs an API key, put it in the CALIBRATE_API_KEY environment
+    /// variable.
+    #[arg(short, long, value_name = "URL", value_parser = base_url)]
+    pub url: reqwest::Url,
+
+    /// Model to ask for. Default: the one the server serves.
+    #[arg(
+        short,
+        long,
+        value_name = "NAME",
+        default_value = "",
+        hide_default_value = true
+    )]
+    pub model: String,
+
+    /// Numbers of requests to keep running at once, comma-separated. Each is
+    /// measured by itself.
+    #[arg(long, value_name = "LEVELS", value_delimiter = ',', default_values_t = vec![1u32, 8, 32],
+          value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    pub concurrency: Vec<u32>,
+
+    /// Length of each prompt. Prompts are random words, never the same twice.
+    #[arg(long, value_name = "TOKENS", default_value = "512",
+          value_parser = clap::value_parser!(u32).range(1..))]
+    pub prompt_tokens: u32,
+
+    /// Length of each reply.
+    #[arg(long, value_name = "TOKENS", default_value = "128",
+          value_parser = clap::value_parser!(u32).range(1..))]
+    pub output_tokens: u32,
+
+    /// Seconds to measure each level for.
+    #[arg(long, value_name = "SECS", default_value = "30", value_parser = positive)]
+    pub duration: f64,
+
+    /// Which of the server's APIs to use.
+    #[arg(long, value_enum, default_value = "chat")]
+    pub api: LoadApi,
+
+    /// GPUs of this machine that serve the model: `all`, or indices such as `0,1`.
+    /// Default: those that are busy during the test, if the server is local.
+    #[arg(long, value_name = "all|INDICES", value_parser = gpu_selection)]
+    pub gpus: Option<GpuSelection>,
+
+    /// Hourly cost of the server in USD, to show the cost per million tokens.
+    #[arg(short = 'c', long, value_name = "USD/HR", value_parser = non_negative)]
+    pub cost_per_hour: Option<f64>,
+
+    /// Count a request as failed when it takes longer than this.
+    #[arg(long, value_name = "SECS", default_value = "300", value_parser = positive)]
+    pub timeout: f64,
+
+    /// Save the result as JSON, for `report` and `compare`.
+    #[arg(long, value_name = "FILE")]
+    pub save: Option<PathBuf>,
+
+    /// What to write to standard output.
+    #[arg(short, long, value_enum, default_value = "terminal")]
+    pub output: LoadOutputFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum LoadApi {
+    /// `/chat/completions`, which every server has.
+    Chat,
+    /// `/completions`, for models without a chat template.
+    Completions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum LoadOutputFormat {
+    /// Table and finding.
+    Terminal,
+    /// Everything, as `--save` writes it.
+    Json,
 }
 
 #[derive(Debug, clap::Args)]

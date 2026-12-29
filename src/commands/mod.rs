@@ -1,5 +1,6 @@
 pub mod bench;
 pub mod diagnose;
+pub mod load;
 pub mod plan;
 pub mod prices;
 pub mod probe;

@@ -2,14 +2,14 @@ use crate::metrics::breakdown::BreakdownSource;
 use crate::metrics::units::{fmt_hms, fmt_mib, fmt_opt, fmt_pct, fmt_temp, fmt_usd};
 use crate::session::state::{SessionSnapshot, TargetSource};
 
-fn terminal_width() -> usize {
+pub fn terminal_width() -> usize {
     ratatui::crossterm::terminal::size()
         .map(|(w, _)| w as usize)
         .unwrap_or(100)
 }
 
 /// Wrap `text` on word boundaries; continuation lines are indented by `indent`.
-fn wrap_words(text: &str, width: usize, indent: usize) -> String {
+pub fn wrap_words(text: &str, width: usize, indent: usize) -> String {
     let room = width.saturating_sub(indent).max(20);
     let mut out = String::new();
     let mut col = 0;

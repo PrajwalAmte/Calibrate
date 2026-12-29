@@ -28,3 +28,18 @@ pub fn client(timeout: Option<Duration>) -> Result<reqwest::Client> {
         .user_agent(USER_AGENT)
         .build()?)
 }
+
+/// Client for a load test: a new connection for every request, as separate users
+/// would have, and no proxy on the way to a server on this machine. Connections are
+/// never reused because some servers (llama.cpp) close them after a reply without
+/// saying so, which would look like a failed request.
+pub fn load_client(timeout: Duration, local: bool) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(10)))
+        .user_agent(USER_AGENT)
+        .pool_max_idle_per_host(0)
+        .http1_only();
+    let builder = if local { builder.no_proxy() } else { builder };
+    Ok(builder.build()?)
+}

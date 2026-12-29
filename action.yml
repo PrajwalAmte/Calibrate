@@ -1,5 +1,5 @@
 name: calibrate performance check
-description: Run a short training job under calibrate and fail the build if throughput regresses.
+description: Measure a short training job or a model server and fail the build if it got slower.
 branding:
   icon: activity
   color: blue
@@ -7,12 +7,15 @@ branding:
 inputs:
   command:
     description: Training command to measure, for example "python train.py --max-steps 200".
-    required: true
+    default: ""
+  load:
+    description: To load-test a model server instead, the options of "calibrate load", for example "--url http://localhost:8000/v1 --concurrency 1,8".
+    default: ""
   baseline:
     description: Recording to compare against. Without it (or if the file is missing) the run is only recorded.
     default: ""
   max-regression:
-    description: Fail if throughput falls by more than this percentage.
+    description: Fail if throughput, or the latency of a model server, gets worse by more than this percentage.
     default: "10"
   cost-per-hour:
     description: Hourly GPU cost in USD, to report cost per million tokens.
@@ -34,6 +37,7 @@ runs:
       shell: bash
       env:
         CALIBRATE_COMMAND: ${{ inputs.command }}
+        CALIBRATE_LOAD: ${{ inputs.load }}
         CALIBRATE_BASELINE: ${{ inputs.baseline }}
         CALIBRATE_MAX_REGRESSION: ${{ inputs.max-regression }}
         CALIBRATE_COST: ${{ inputs.cost-per-hour }}

@@ -34,15 +34,31 @@ install_release() {
   CALIBRATE_BIN="$dir/$name/calibrate"
 }
 
+if [ -n "${CALIBRATE_COMMAND:-}" ] && [ -n "${CALIBRATE_LOAD:-}" ]; then
+  echo "::error::give either 'command' or 'load', not both"
+  exit 1
+fi
+
 [ -n "${CALIBRATE_BIN:-}" ] || install_release
 
 cost=()
 [ -z "${CALIBRATE_COST:-}" ] || cost=(--cost-per-hour "$CALIBRATE_COST")
 
-# A failed job fails the step with its own exit code.
-"$CALIBRATE_BIN" run ${cost[@]+"${cost[@]}"} --record "$out/current.jsonl" -- \
-  bash -euo pipefail -c "${CALIBRATE_COMMAND:?}"
-"$CALIBRATE_BIN" report "$out/current.jsonl" --title "calibrate performance check" \
+if [ -n "${CALIBRATE_LOAD:-}" ]; then
+  current="$out/current.json"
+  # Split into words, but do not expand any "*" in them.
+  set -f
+  # shellcheck disable=SC2206
+  options=($CALIBRATE_LOAD)
+  set +f
+  "$CALIBRATE_BIN" load "${options[@]}" ${cost[@]+"${cost[@]}"} --save "$current"
+else
+  current="$out/current.jsonl"
+  # A failed job fails the step with its own exit code.
+  "$CALIBRATE_BIN" run ${cost[@]+"${cost[@]}"} --record "$current" -- \
+    bash -euo pipefail -c "${CALIBRATE_COMMAND:?set the command or the load input}"
+fi
+"$CALIBRATE_BIN" report "$current" --title "calibrate performance check" \
   -o "$out/report.html" >/dev/null
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
@@ -51,13 +67,13 @@ if [ -z "$baseline" ] || [ ! -f "$baseline" ]; then
   {
     echo "### calibrate: no baseline yet"
     echo
-    echo "Download \`current.jsonl\` from this run's artifact and commit it as the baseline."
+    echo "Download \`${current##*/}\` from this run's artifact and commit it as the baseline."
   } >>"$summary"
   exit 0
 fi
 
 status=0
-"$CALIBRATE_BIN" compare "$baseline" "$out/current.jsonl" --output markdown \
+"$CALIBRATE_BIN" compare "$baseline" "$current" --output markdown \
   --fail-on-regression "${CALIBRATE_MAX_REGRESSION:-10}" >"$out/comparison.md" || status=$?
 cat "$out/comparison.md" >>"$summary"
 exit "$status"
