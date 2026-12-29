@@ -1,9 +1,9 @@
 [package]
 name = "calibrate"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 authors = ["Prajwal Amte <prajwalamte@gmail.com>"]
-description = "Shows how well a training job uses its GPUs, what slows it down, and what it will cost"
+description = "Shows how well a training job or model server uses its GPUs, what slows it down, and what it costs"
 license = "MIT"
 repository = "https://github.com/PrajwalAmte/Calibrate"
 documentation = "https://github.com/PrajwalAmte/Calibrate#readme"
@@ -27,7 +27,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Analysis, reports and planning, shared with the website
-calibrate-core = { path = "crates/core", version = "0.4.0", features = ["clap"] }
+calibrate-core = { path = "crates/core", version = "0.5.0", features = ["clap"] }
 
 # NVML bindings
 nvml-wrapper = "0.10"
@@ -88,7 +88,7 @@ tempfile = "3"
 metal = "0.33"
 
 [dev-dependencies]
-calibrate-core = { path = "crates/core", version = "0.4.0", features = ["testing"] }
+calibrate-core = { path = "crates/core", version = "0.5.0", features = ["testing"] }
 proptest = "1"
 assert_cmd = "2"
 predicates = "3"

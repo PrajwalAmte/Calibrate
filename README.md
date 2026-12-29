@@ -59,7 +59,7 @@ and reports its steps through the [hook protocol](docs/hook.md#protocol-v1).
 **Release binary**, for Linux (x86-64 and ARM64, glibc 2.17 or newer) and macOS:
 
 ```bash
-VERSION=v0.4.0 TARGET=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, {aarch64,x86_64}-apple-darwin
+VERSION=v0.5.0 TARGET=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, {aarch64,x86_64}-apple-darwin
 curl -LO https://github.com/PrajwalAmte/Calibrate/releases/download/$VERSION/calibrate-$VERSION-$TARGET.tar.gz
 curl -LO https://github.com/PrajwalAmte/Calibrate/releases/download/$VERSION/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
@@ -72,7 +72,7 @@ Every file has a signed build attestation:
 **Container**, for amd64 and arm64:
 
 ```bash
-docker run --rm --gpus all ghcr.io/prajwalamte/calibrate:0.4.0 diagnose
+docker run --rm --gpus all ghcr.io/prajwalamte/calibrate:0.5.0 diagnose
 ```
 
 **From source**, with Rust 1.88 or newer:
@@ -166,7 +166,7 @@ your browser, without uploading the recording.
 To block slowdowns in pull requests, use the [GitHub Action](docs/ci.md):
 
 ```yaml
-- uses: PrajwalAmte/Calibrate@v0.4.0
+- uses: PrajwalAmte/Calibrate@v0.5.0
   with:
     command: python train.py --max-steps 300
     baseline: perf/baseline.jsonl

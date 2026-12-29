@@ -1,7 +1,7 @@
 [package]
 name = "calibrate-core"
 description = "The analysis, reports and fine-tuning estimates behind calibrate. No I/O, so it also runs in a browser."
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/PrajwalAmte/Calibrate"
